@@ -237,6 +237,36 @@ func NewAPI(outputDir, name string, versions ...Version) API {
 }
 
 // Generate prepares every version and manifest, then updates the package.
+//
+// Inside a Git work tree, preparation compares each version's OpenAPI document
+// with the one in the most recent tag reachable from HEAD and fails on a change
+// that breaks clients of that release. Method, path, and operationId identify
+// an operation. These changes break:
+//   - an operation: removal; a changed request body, response schema including
+//     its array-ness, or SSE-ness; a removed, newly required, or retyped query
+//     or other parameter; a new required parameter; a removed SSE event or a
+//     changed event payload.
+//   - a component schema: removal; a changed kind; a removed enum value; a
+//     changed definition of another schema, such as an array, a map, or a
+//     composition. An enum holds only type and enum, and an object only type
+//     object, properties, and required; any other component is compared whole.
+//   - a property: removal; a changed type, including its constraints.
+//   - a request schema: becoming non-nullable; a property that becomes required
+//     or stops accepting null; a new required property.
+//   - a response schema: becoming nullable; a property that becomes optional or
+//     may be null.
+//
+// A component schema reached through $ref only from request bodies and
+// parameters is a request schema; only from responses, including SSE events
+// and errors, a response schema; otherwise, including schemas reached from
+// neither, both, and it follows both rules. The directions of the released
+// document apply. Descriptions, examples, and key order never count. A version
+// absent from the tag is unreleased and may change freely. A released version
+// absent from the API is not compared, so retiring it is not reported. The
+// work tree must hold the tags and must not be a shallow clone. Ship a breaking
+// change as a new version. Outside a Git work tree there is no baseline and no
+// comparison.
+//
 // Unchanged files and supported caches in selected language packages are preserved.
 // Preparation errors leave existing output unchanged. Publication errors may leave
 // incomplete output; fix the error and rerun Generate to rebuild the package.
@@ -277,6 +307,7 @@ func (api *API) Generate() error {
 }
 
 // Verify reports missing, changed, and unexpected package entries without changing output.
+// It applies the release comparison described by [API.Generate].
 // The supported language-package caches described by [API.Generate] are ignored.
 func (api *API) Verify() error {
 	prepared, err := api.prepare()
@@ -374,7 +405,7 @@ func (api *API) prepare() (*preparedOutput, error) {
 	for _, version := range versions {
 		paths := outputPaths{
 			MarkdownFile: filepath.Join(api.outputDir, "API."+version.name+".md"),
-			OpenAPIFile:  filepath.Join(api.outputDir, "API."+version.name+".openapi.json"),
+			OpenAPIFile:  api.openAPIFile(version.name),
 		}
 		if slices.Contains(langs, TypeScript) {
 			paths.TypeScriptDir = filepath.Join(api.outputDir, "ts", version.name)
@@ -392,7 +423,50 @@ func (api *API) prepare() (*preparedOutput, error) {
 	if err := generateManifests(api, versions, langs, out); err != nil {
 		return nil, err
 	}
+	if err := api.checkCompatibility(versions, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func (api *API) openAPIFile(version string) string {
+	return filepath.Join(api.outputDir, "API."+version+".openapi.json")
+}
+
+// checkCompatibility rejects breaking changes to each version whose OpenAPI
+// document the most recent tag reachable from HEAD contains. It parses the
+// prepared document rather than the emitter's value so that both sides of the
+// comparison read the same JSON semantics.
+func (api *API) checkCompatibility(versions []Version, out *preparedOutput) error {
+	base, err := findBaseline(api.outputDir)
+	if errors.Is(err, errNoWorkTree) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var breaks []string
+	for _, version := range versions {
+		path := api.openAPIFile(version.name)
+		old, err := base.surface(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("version %s: %w", version.name, err)
+		}
+		cur, err := parseSurface([]byte(out.files[path]))
+		if err != nil {
+			return fmt.Errorf("version %s: %w", version.name, err)
+		}
+		for _, b := range old.breaks(cur) {
+			breaks = append(breaks, version.name+": "+b)
+		}
+	}
+	if len(breaks) != 0 {
+		return fmt.Errorf("breaking changes to versions released in %s; ship them as a new API version:\n%s", base.tag, strings.Join(breaks, "\n"))
+	}
+	return nil
 }
 
 func validVersion(name string) bool {

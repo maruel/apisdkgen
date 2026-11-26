@@ -16,6 +16,12 @@ api := apisdkgen.NewAPI("sdk/voicegateway", "VoiceGatewaySDK",
 err := api.Generate()
 ```
 
+`Generate` and `Verify` reject a change that breaks a version released in the
+most recent Git tag reachable from HEAD, comparing each version's
+`API.<version>.openapi.json` with the released one. A shallow clone or a clone
+without tags fails, like the default `actions/checkout`; set `fetch-depth: 0`
+on it.
+
 See the [Go documentation](https://pkg.go.dev/github.com/maruel/apisdkgen)
 for the generator and specification contracts.
 

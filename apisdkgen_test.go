@@ -690,6 +690,100 @@ export const clients = [v1(), v2()];
 			t.Fatal("generation changed expected files or caches")
 		}
 	})
+	t.Run("compatibility", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git is not installed")
+		}
+		seed := reflect.TypeFor[testSDKEvent]()
+		released := discoveryConfig(seed)
+		released.Routes = append(released.Routes, apispec.Route{Name: "list", Method: "GET", Path: "/list", Resp: seed, IsArray: true})
+		added := discoveryConfig(seed)
+		added.Routes = append(slices.Clone(released.Routes), apispec.Route{Name: "stream", Method: "GET", Path: "/stream", Resp: seed, IsSSE: true})
+		newAPI := func(dir string, cfg apispec.Config[testGeneratedErrorCode]) API {
+			api := NewAPI(filepath.Join(dir, "sdk"), "FixtureSDK", NewVersion("v1", ".", cfg))
+			api.Languages = []Language{TypeScript}
+			return api
+		}
+		git := func(t *testing.T, dir string, args ...string) {
+			cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // Arguments are fixed test Git commands.
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+				"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %q: %v\n%s", args, err, out)
+			}
+		}
+		// repo returns a work tree with one commit and, when tags is set, tag
+		// v0.1.0 on it followed by a release of the released configuration.
+		repo := func(t *testing.T, tags bool) string {
+			dir := t.TempDir()
+			git(t, dir, "init", "-q")
+			git(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
+			if tags {
+				git(t, dir, "tag", "v0.1.0")
+				api := newAPI(dir, released)
+				if err := api.Generate(); err != nil {
+					t.Fatal(err)
+				}
+				git(t, dir, "add", "-A")
+				git(t, dir, "commit", "-q", "-m", "release")
+				git(t, dir, "tag", "v0.2.0")
+			}
+			return dir
+		}
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			t.Run("unreleased version", func(t *testing.T) {
+				t.Parallel()
+				dir := repo(t, false)
+				git(t, dir, "tag", "v0.1.0")
+				api := newAPI(dir, released)
+				if err := api.Generate(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			t.Run("additive change", func(t *testing.T) {
+				t.Parallel()
+				api := newAPI(repo(t, true), added)
+				if err := api.Generate(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			t.Run("no tag", func(t *testing.T) {
+				t.Parallel()
+				api := newAPI(repo(t, false), released)
+				const want = "compare with the previous release tag: git describe --tags --abbrev=0 HEAD: exit status 128: fatal: No names found, cannot describe anything.; fetch tags with git fetch --tags"
+				if err := api.Generate(); err == nil || err.Error() != want {
+					t.Fatalf("Generate: %v", err)
+				}
+			})
+			t.Run("breaking change", func(t *testing.T) {
+				t.Parallel()
+				api := newAPI(repo(t, true), discoveryConfig(seed))
+				const want = "breaking changes to versions released in v0.2.0; ship them as a new API version:\nv1: route GET /list list: removed"
+				if err := api.Generate(); err == nil || err.Error() != want {
+					t.Fatalf("Generate: %v", err)
+				}
+				if err := api.Verify(); err == nil || err.Error() != "generate for verification: "+want {
+					t.Fatalf("Verify: %v", err)
+				}
+			})
+			t.Run("shallow clone", func(t *testing.T) {
+				t.Parallel()
+				clone := filepath.Join(t.TempDir(), "clone")
+				git(t, t.TempDir(), "clone", "-q", "--depth", "1", "file://"+repo(t, true), clone)
+				api := newAPI(clone, released)
+				const want = "generate for verification: compare with the previous release tag: the clone is shallow; fetch the full history and tags (git fetch --unshallow --tags, or actions/checkout fetch-depth: 0)"
+				if err := api.Verify(); err == nil || err.Error() != want {
+					t.Fatalf("Verify: %v", err)
+				}
+			})
+		})
+	})
 	t.Run("unchanged files retain identity and modification time", func(t *testing.T) {
 		t.Parallel()
 		root := filepath.Join(t.TempDir(), "sdk")

@@ -118,7 +118,7 @@ type openAPIComponents struct {
 
 // generateOpenAPI writes the OpenAPI 3.2 description of one API version. It
 // shares the JSON presence, nullability, query, and type discovery rules of the
-// Markdown reference and the compatibility contract.
+// Markdown reference.
 func generateOpenAPI[C ~string](d *docRegistry[C], path, version string, out *preparedOutput) error {
 	title := d.cfg.APIDocTitle
 	if title == "" {

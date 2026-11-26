@@ -1,0 +1,876 @@
+// OpenAPI document comparison with the release in the previous Git tag.
+
+package apisdkgen
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// maxBaselineSize bounds a released OpenAPI document read from Git.
+const maxBaselineSize = 64 << 20
+
+// schemaRefPrefix starts each reference to a component schema.
+const schemaRefPrefix = "#/components/schemas/"
+
+// apiSurface is the wire surface of one OpenAPI 3.2 document, normalized so that
+// only what clients send and receive compares.
+type apiSurface struct {
+	routes map[string]*routeShape // Keyed by method, path, and operationId.
+	types  map[string]*typeShape  // Keyed by component schema name.
+}
+
+// parseSurface reads an OpenAPI 3.2 document. It reads only OpenAPI and JSON
+// Schema semantics, so a document from another apisdkgen release, or another
+// producer, compares like a generated one.
+func parseSurface(data []byte) (*apiSurface, error) {
+	doc := &oasDocument{}
+	if err := json.Unmarshal(data, doc); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(doc.OpenAPI, "3.2.") {
+		return nil, fmt.Errorf("unsupported OpenAPI version %q; want 3.2.x", doc.OpenAPI)
+	}
+	s := &apiSurface{routes: map[string]*routeShape{}, types: map[string]*typeShape{}}
+	var reqRoots, respRoots []any
+	for path, item := range doc.Paths {
+		if item == nil {
+			continue
+		}
+		for method, op := range item.operations() {
+			key := method + " " + path + " " + op.OperationID
+			r, req, resp, err := doc.route(item.Parameters, op)
+			if err != nil {
+				return nil, fmt.Errorf("operation %s: %w", key, err)
+			}
+			s.routes[key] = r
+			reqRoots = append(reqRoots, req...)
+			respRoots = append(respRoots, resp...)
+		}
+	}
+	schemas := doc.Components.Schemas
+	reqTypes, respTypes := reachableSchemas(reqRoots, schemas), reachableSchemas(respRoots, schemas)
+	for name, raw := range schemas {
+		t := newTypeShape(raw)
+		_, req := reqTypes[name]
+		_, resp := respTypes[name]
+		switch {
+		case req && !resp:
+			t.direction = directionRequest
+		case resp && !req:
+			t.direction = directionResponse
+		default:
+			t.direction = directionBoth
+		}
+		s.types[name] = t
+	}
+	return s, nil
+}
+
+// breaks lists the changes from the released surface s to cur that break
+// clients of s, following the direction each type had in s.
+func (s *apiSurface) breaks(cur *apiSurface) []string {
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(s.routes)) {
+		o, name := s.routes[key], "route "+key
+		n, ok := cur.routes[key]
+		if !ok {
+			out = append(out, name+": removed")
+			continue
+		}
+		out = appendChanged(out, name+": request", o.request, n.request)
+		for _, pk := range slices.Sorted(maps.Keys(o.params)) {
+			op := o.params[pk]
+			what := fmt.Sprintf("%s: %s parameter %q", name, op.in, op.name)
+			np, ok := n.params[pk]
+			if !ok {
+				out = append(out, what+" removed")
+				continue
+			}
+			if !op.required && np.required {
+				out = append(out, what+" became required")
+			}
+			out = appendChanged(out, what+" type", op.schema, np.schema)
+		}
+		for _, pk := range slices.Sorted(maps.Keys(n.params)) {
+			if np := n.params[pk]; np.required && o.params[pk] == nil {
+				out = append(out, fmt.Sprintf("%s: required %s parameter %q added", name, np.in, np.name))
+			}
+		}
+		out = appendChanged(out, name+": response", o.response, n.response)
+		if o.sse != n.sse {
+			out = append(out, fmt.Sprintf("%s: SSE changed from %q to %q", name, strconv.FormatBool(o.sse), strconv.FormatBool(n.sse)))
+		}
+		for _, ev := range slices.Sorted(maps.Keys(o.events)) {
+			np, ok := n.events[ev]
+			if !ok {
+				out = append(out, fmt.Sprintf("%s: event %q removed", name, ev))
+				continue
+			}
+			out = appendChanged(out, fmt.Sprintf("%s: event %q type", name, ev), o.events[ev], np)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.types)) {
+		o, key := s.types[name], "type "+name
+		n, ok := cur.types[name]
+		if !ok {
+			out = append(out, key+": removed")
+			continue
+		}
+		if o.kind != n.kind {
+			out = append(out, fmt.Sprintf("%s: kind changed from %q to %q", key, o.kind, n.kind))
+			continue
+		}
+		out = appendChanged(out, key+": type", o.definition, n.definition)
+		for _, v := range o.values {
+			if !slices.Contains(n.values, v) {
+				out = append(out, fmt.Sprintf("%s: value %s removed", key, v))
+			}
+		}
+		out = append(out, o.directedBreaks(key, n)...)
+	}
+	return out
+}
+
+// routeShape is one operation's request and success response.
+type routeShape struct {
+	request  schemaShape
+	params   map[string]*paramShape // Keyed by location and name.
+	response schemaShape            // For SSE, the payload of the default message event.
+	sse      bool
+	events   map[string]schemaShape // Named SSE events and their payloads.
+}
+
+type paramShape struct {
+	in       string
+	name     string
+	required bool
+	schema   schemaShape
+}
+
+type typeKind string
+
+const (
+	kindEnum   typeKind = "enum"
+	kindObject typeKind = "object"
+	kindOther  typeKind = "other"
+)
+
+// direction states which side of the wire produces a type's values.
+type direction string
+
+const (
+	directionBoth     direction = "both"
+	directionRequest  direction = "request"
+	directionResponse direction = "response"
+)
+
+// typeShape is one component schema.
+type typeShape struct {
+	kind       typeKind
+	direction  direction
+	nullable   bool
+	definition schemaShape // The whole schema of kindOther, without null; empty otherwise.
+	values     []string    // Canonical JSON of each enum value other than null.
+	fields     map[string]*fieldShape
+}
+
+// newTypeShape classifies a component schema without its null: an enum of
+// values, an object of properties, or another definition, such as an array, a
+// map, a scalar, or a composition, which compares as a whole. An enum or an
+// object holds no other keyword, so that no constraint goes uncompared.
+func newTypeShape(raw any) *typeShape {
+	core, nullable := normalizeSchema(raw)
+	m, _ := core.(map[string]any)
+	t := &typeShape{nullable: nullable}
+	keys := slices.Sorted(maps.Keys(m))
+	only := func(allowed ...string) bool {
+		return len(keys) != 0 && !slices.ContainsFunc(keys, func(k string) bool { return !slices.Contains(allowed, k) })
+	}
+	values, isList := m["enum"].([]any)
+	switch {
+	case isList && only("enum", "type"):
+		t.kind = kindEnum
+		for _, v := range values {
+			t.values = append(t.values, canonicalJSON(v))
+		}
+	case m["type"] == "object" && only("properties", "required", "type"):
+		t.kind = kindObject
+		props, _ := m["properties"].(map[string]any)
+		required, _ := m["required"].([]any)
+		t.fields = make(map[string]*fieldShape, len(props))
+		for name, p := range props {
+			c, nullable := normalizeSchema(p)
+			t.fields[name] = &fieldShape{schema: newSchemaShape(c), nullable: nullable, required: slices.Contains(required, any(name))}
+		}
+	default:
+		t.kind = kindOther
+		t.definition = newSchemaShape(core)
+	}
+	return t
+}
+
+// directedBreaks applies the rules for the side that reads the released type
+// t: a writer may not lose an accepted shape, and a reader may not receive a
+// new one.
+func (t *typeShape) directedBreaks(key string, cur *typeShape) []string {
+	clientWrites := t.direction != directionResponse
+	clientReads := t.direction != directionRequest
+	var out []string
+	switch {
+	case clientWrites && t.nullable && !cur.nullable:
+		out = append(out, key+": no longer accepts null")
+	case clientReads && !t.nullable && cur.nullable:
+		out = append(out, key+": may be null")
+	}
+	for _, name := range slices.Sorted(maps.Keys(t.fields)) {
+		o, what := t.fields[name], fmt.Sprintf("%s: field %q", key, name)
+		n, ok := cur.fields[name]
+		if !ok {
+			out = append(out, what+" removed")
+			continue
+		}
+		switch {
+		case o.schema.canonical != n.schema.canonical:
+			out = append(out, fmt.Sprintf("%s type changed from %s to %s", what, quoteLabel(o.label()), quoteLabel(n.label())))
+		case clientWrites && o.nullable && !n.nullable:
+			out = append(out, what+" no longer accepts null")
+		case clientReads && !o.nullable && n.nullable:
+			out = append(out, what+" may be null")
+		}
+		if clientWrites && !o.required && n.required {
+			out = append(out, what+" became required")
+		}
+		if clientReads && o.required && !n.required {
+			out = append(out, what+" became optional")
+		}
+	}
+	if clientWrites {
+		for _, name := range slices.Sorted(maps.Keys(cur.fields)) {
+			if cur.fields[name].required && t.fields[name] == nil {
+				out = append(out, fmt.Sprintf("%s: required field %q added", key, name))
+			}
+		}
+	}
+	return out
+}
+
+// fieldShape is one object property; its schema excludes null.
+type fieldShape struct {
+	schema   schemaShape
+	nullable bool
+	required bool
+}
+
+func (f *fieldShape) label() string {
+	if f.nullable {
+		return f.schema.label + " | null"
+	}
+	return f.schema.label
+}
+
+// schemaShape is a normalized schema: its canonical JSON compares, and its
+// label names it in messages.
+type schemaShape struct {
+	canonical string
+	label     string
+}
+
+// noSchema is the shape of an absent request body, response, or event payload.
+var noSchema = schemaShape{label: "none"}
+
+func newSchemaShape(canonical any) schemaShape {
+	return schemaShape{canonical: canonicalJSON(canonical), label: schemaLabel(canonical)}
+}
+
+func appendChanged(out []string, what string, old, cur schemaShape) []string {
+	if old.canonical == cur.canonical {
+		return out
+	}
+	return append(out, fmt.Sprintf("%s changed from %s to %s", what, quoteLabel(old.label), quoteLabel(cur.label)))
+}
+
+// quoteLabel quotes a schema label unless it is JSON, which stays readable.
+func quoteLabel(l string) string {
+	if strings.HasPrefix(l, "{") || strings.HasPrefix(l, "[") {
+		return l
+	}
+	return strconv.Quote(l)
+}
+
+// schemaAnnotations never change which values a schema accepts.
+var schemaAnnotations = []string{"$comment", "deprecated", "description", "example", "examples", "externalDocs", "title"}
+
+// normalizeSchema returns the canonical form of the JSON Schema s without null,
+// and whether s admits null. It drops annotations and extensions, unwraps an
+// allOf of one schema, sorts unordered keywords, and spells null in nested
+// schemas as anyOf with null, so equivalent documents compare equal.
+func normalizeSchema(s any) (any, bool) {
+	m, ok := s.(map[string]any)
+	if !ok {
+		// A boolean schema; true admits every value, including null.
+		return s, s == true
+	}
+	c := make(map[string]any, len(m))
+	for k, v := range m {
+		if !slices.Contains(schemaAnnotations, k) && !strings.HasPrefix(k, "x-") {
+			c[k] = v
+		}
+	}
+	if all, ok := c["allOf"].([]any); ok && len(all) == 1 && len(c) == 1 {
+		return normalizeSchema(all[0])
+	}
+	nullable := false
+	if list, ok := c["type"].([]any); ok {
+		var types []string
+		for _, v := range list {
+			if v == "null" {
+				nullable = true
+			} else {
+				types = append(types, fmt.Sprint(v))
+			}
+		}
+		slices.Sort(types)
+		switch len(types) {
+		case 0:
+			c["type"], nullable = "null", false
+		case 1:
+			c["type"] = types[0]
+		default:
+			c["type"] = types
+		}
+	}
+	// An enum or a const admits null only when both it and the type do.
+	if list, ok := c["enum"].([]any); ok {
+		_, typed := c["type"]
+		switch hasNull := slices.Contains(list, any(nil)); {
+		case hasNull && (nullable || !typed) && len(list) > 1:
+			c["enum"] = slices.DeleteFunc(slices.Clone(list), func(v any) bool { return v == nil })
+			nullable = true
+		case !hasNull || typed && !nullable:
+			nullable = false
+		}
+	}
+	if v, ok := c["const"]; ok && v != nil {
+		nullable = false
+	}
+	for _, k := range []string{"anyOf", "oneOf"} {
+		list, ok := c[k].([]any)
+		if !ok || len(c) != 1 {
+			continue
+		}
+		var rest []any
+		for _, v := range list {
+			if isNullSchema(v) {
+				nullable = true
+			} else {
+				rest = append(rest, v)
+			}
+		}
+		switch len(rest) {
+		case 0:
+			return map[string]any{"type": "null"}, false
+		case 1:
+			core, n := normalizeSchema(rest[0])
+			return core, nullable || n
+		}
+		c[k] = rest
+	}
+	for k, v := range c {
+		c[k] = normalizeKeyword(k, v)
+	}
+	return c, nullable
+}
+
+// normalizeKeyword normalizes the subschemas of keyword k and sorts its value
+// when order has no meaning.
+func normalizeKeyword(k string, v any) any {
+	switch k {
+	case "additionalItems", "additionalProperties", "contains", "contentSchema", "else", "if", "items", "not", "propertyNames", "then", "unevaluatedItems", "unevaluatedProperties":
+		return canonicalSchema(v)
+	case "$defs", "dependentSchemas", "patternProperties", "properties":
+		m, ok := v.(map[string]any)
+		if !ok {
+			return v
+		}
+		out := make(map[string]any, len(m))
+		for name, s := range m {
+			out[name] = canonicalSchema(s)
+		}
+		return out
+	case "allOf", "anyOf", "oneOf", "prefixItems":
+		list, ok := v.([]any)
+		if !ok {
+			return v
+		}
+		out := make([]any, len(list))
+		for i, s := range list {
+			out[i] = canonicalSchema(s)
+		}
+		if k != "prefixItems" {
+			sortCanonical(out)
+		}
+		return out
+	case "enum", "required":
+		list, ok := v.([]any)
+		if !ok {
+			return v
+		}
+		out := slices.Clone(list)
+		sortCanonical(out)
+		return out
+	default:
+		return v
+	}
+}
+
+// canonicalSchema returns the canonical form of s including null.
+func canonicalSchema(s any) any {
+	core, nullable := normalizeSchema(s)
+	if !nullable || core == true {
+		return core
+	}
+	return map[string]any{"anyOf": []any{core, map[string]any{"type": "null"}}}
+}
+
+func isNullSchema(s any) bool {
+	core, _ := normalizeSchema(s)
+	m, ok := core.(map[string]any)
+	return ok && len(m) == 1 && m["type"] == "null"
+}
+
+func sortCanonical(list []any) {
+	slices.SortFunc(list, func(a, b any) int { return cmp.Compare(canonicalJSON(a), canonicalJSON(b)) })
+}
+
+// canonicalJSON encodes a decoded JSON value; maps encode with sorted keys.
+func canonicalJSON(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		// Values decoded from JSON always encode.
+		panic(err)
+	}
+	return string(data)
+}
+
+// schemaLabel names a canonical schema in messages: a component name, a
+// primitive type and format, or an array or map of those; otherwise its JSON.
+func schemaLabel(s any) string {
+	m, ok := s.(map[string]any)
+	if !ok {
+		return canonicalJSON(s)
+	}
+	keys := slices.Sorted(maps.Keys(m))
+	typ, _ := m["type"].(string)
+	switch {
+	case len(keys) == 0:
+		return "any"
+	case slices.Equal(keys, []string{"$ref"}):
+		ref, _ := m["$ref"].(string)
+		return strings.TrimPrefix(ref, schemaRefPrefix)
+	case slices.Equal(keys, []string{"type"}) && typ != "":
+		return typ
+	case slices.Equal(keys, []string{"format", "type"}) && typ != "":
+		return fmt.Sprintf("%s(%v)", typ, m["format"])
+	case slices.Equal(keys, []string{"contentEncoding", "type"}) && typ == "string":
+		return fmt.Sprintf("%v string", m["contentEncoding"])
+	case slices.Equal(keys, []string{"items", "type"}) && typ == "array":
+		elem := schemaLabel(m["items"])
+		if strings.Contains(elem, " | ") {
+			elem = "(" + elem + ")"
+		}
+		return elem + "[]"
+	case slices.Equal(keys, []string{"additionalProperties", "type"}) && typ == "object":
+		return "Record<string, " + schemaLabel(m["additionalProperties"]) + ">"
+	case slices.Equal(keys, []string{"anyOf"}):
+		list, _ := m["anyOf"].([]any)
+		if len(list) == 2 && (isNullSchema(list[0]) || isNullSchema(list[1])) {
+			if isNullSchema(list[0]) {
+				return schemaLabel(list[1]) + " | null"
+			}
+			return schemaLabel(list[0]) + " | null"
+		}
+	}
+	return canonicalJSON(s)
+}
+
+// reachableSchemas returns the component schemas that roots reference,
+// directly or through other component schemas.
+func reachableSchemas(roots []any, schemas map[string]any) map[string]struct{} {
+	seen := map[string]struct{}{}
+	queue := slices.Clone(roots)
+	for len(queue) != 0 {
+		v := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		switch v := v.(type) {
+		case map[string]any:
+			if ref, ok := v["$ref"].(string); ok {
+				if name, ok := strings.CutPrefix(ref, schemaRefPrefix); ok {
+					if _, ok := seen[name]; !ok {
+						seen[name] = struct{}{}
+						queue = append(queue, schemas[name])
+					}
+				}
+			}
+			for _, child := range v {
+				queue = append(queue, child)
+			}
+		case []any:
+			queue = append(queue, v...)
+		}
+	}
+	return seen
+}
+
+// oasDocument is the part of an OpenAPI 3.2 document that the comparison reads.
+// Schemas stay decoded JSON so that every JSON Schema keyword compares.
+type oasDocument struct {
+	OpenAPI    string                  `json:"openapi"`
+	Paths      map[string]*oasPathItem `json:"paths"`
+	Components oasComponents           `json:"components"`
+}
+
+// route returns the shape of op and the schemas that its requests and responses
+// hold. Operation parameters override shared ones of the same name and location.
+func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (*routeShape, []any, []any, error) {
+	r := &routeShape{request: noSchema, params: map[string]*paramShape{}, response: noSchema}
+	var req, resp []any
+	for _, p := range slices.Concat(shared, op.Parameters) {
+		if p == nil {
+			continue
+		}
+		p, err := resolveRef(doc.Components.Parameters, p, "parameters")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		schema := newSchemaShape(canonicalSchema(p.Schema))
+		if p.Content != nil {
+			schema = contentShape(p.Content)
+		}
+		r.params[p.In+" "+p.Name] = &paramShape{in: p.In, name: p.Name, required: p.Required, schema: schema}
+		req = append(req, p.Schema)
+		req = appendContentSchemas(req, p.Content)
+	}
+	if op.RequestBody != nil {
+		body, err := resolveRef(doc.Components.RequestBodies, op.RequestBody, "requestBodies")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		r.request = contentShape(body.Content)
+		req = appendContentSchemas(req, body.Content)
+	}
+	// The success response is the lowest 2xx status, then the 2XX range.
+	var success *oasResponse
+	for _, status := range slices.Sorted(maps.Keys(op.Responses)) {
+		if op.Responses[status] == nil {
+			continue
+		}
+		res, err := resolveRef(doc.Components.Responses, op.Responses[status], "responses")
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("response %s: %w", status, err)
+		}
+		resp = appendContentSchemas(resp, res.Content)
+		if success == nil && strings.HasPrefix(status, "2") {
+			success = res
+		}
+	}
+	if success == nil {
+		return r, req, resp, nil
+	}
+	if stream := success.Content["text/event-stream"]; stream != nil {
+		r.sse, r.events = true, sseEvents(stream.ItemSchema)
+		if p, ok := r.events["message"]; ok {
+			r.response = p
+			delete(r.events, "message")
+		}
+	} else {
+		r.response = contentShape(success.Content)
+	}
+	return r, req, resp, nil
+}
+
+// sseEvents returns the data payload of each event in a text/event-stream
+// itemSchema: each oneOf or anyOf branch, or the schema itself, is one event
+// named by its event property's const, by default "message".
+func sseEvents(item any) map[string]schemaShape {
+	m, _ := item.(map[string]any)
+	branches := []any{m}
+	if list, ok := m["oneOf"].([]any); ok {
+		branches = list
+	} else if list, ok := m["anyOf"].([]any); ok {
+		branches = list
+	}
+	events := map[string]schemaShape{}
+	for _, b := range branches {
+		bm, _ := b.(map[string]any)
+		props, _ := bm["properties"].(map[string]any)
+		name := "message"
+		if ev, ok := props["event"].(map[string]any); ok {
+			if c, ok := ev["const"].(string); ok {
+				name = c
+			}
+		}
+		payload := noSchema
+		if data, ok := props["data"].(map[string]any); ok {
+			if s, ok := data["contentSchema"]; ok {
+				payload = newSchemaShape(canonicalSchema(s))
+			}
+		}
+		events[name] = payload
+	}
+	return events
+}
+
+// contentShape describes a Content Object: the schema of a lone JSON media
+// type, otherwise every media type's schema and item schema.
+func contentShape(content map[string]*oasMediaType) schemaShape {
+	if len(content) == 0 {
+		return noSchema
+	}
+	if j := content["application/json"]; j != nil && len(content) == 1 && j.ItemSchema == nil {
+		return newSchemaShape(canonicalSchema(j.Schema))
+	}
+	all := make(map[string]any, len(content))
+	for mt, m := range content {
+		e := map[string]any{}
+		if m.Schema != nil {
+			e["schema"] = canonicalSchema(m.Schema)
+		}
+		if m.ItemSchema != nil {
+			e["itemSchema"] = canonicalSchema(m.ItemSchema)
+		}
+		all[strings.ToLower(mt)] = e
+	}
+	return newSchemaShape(all)
+}
+
+func appendContentSchemas(out []any, content map[string]*oasMediaType) []any {
+	for _, m := range content {
+		out = append(out, m.Schema, m.ItemSchema)
+	}
+	return out
+}
+
+// oasPathItem holds the operations of one path.
+type oasPathItem struct {
+	Get                  *oasOperation            `json:"get"`
+	Put                  *oasOperation            `json:"put"`
+	Post                 *oasOperation            `json:"post"`
+	Delete               *oasOperation            `json:"delete"`
+	Options              *oasOperation            `json:"options"`
+	Head                 *oasOperation            `json:"head"`
+	Patch                *oasOperation            `json:"patch"`
+	Trace                *oasOperation            `json:"trace"`
+	Query                *oasOperation            `json:"query"`
+	AdditionalOperations map[string]*oasOperation `json:"additionalOperations"`
+	Parameters           []*oasParameter          `json:"parameters"`
+}
+
+// operations yields each operation with its upper-case HTTP method.
+func (p *oasPathItem) operations() iter.Seq2[string, *oasOperation] {
+	return func(yield func(string, *oasOperation) bool) {
+		for method, op := range map[string]*oasOperation{
+			"GET": p.Get, "PUT": p.Put, "POST": p.Post, "DELETE": p.Delete, "OPTIONS": p.Options,
+			"HEAD": p.Head, "PATCH": p.Patch, "TRACE": p.Trace, "QUERY": p.Query,
+		} {
+			if op != nil && !yield(method, op) {
+				return
+			}
+		}
+		for method, op := range p.AdditionalOperations {
+			if op != nil && !yield(strings.ToUpper(method), op) {
+				return
+			}
+		}
+	}
+}
+
+type oasOperation struct {
+	OperationID string                  `json:"operationId"`
+	Parameters  []*oasParameter         `json:"parameters"`
+	RequestBody *oasRequestBody         `json:"requestBody"`
+	Responses   map[string]*oasResponse `json:"responses"`
+}
+
+type oasComponents struct {
+	Schemas       map[string]any             `json:"schemas"`
+	Parameters    map[string]*oasParameter   `json:"parameters"`
+	RequestBodies map[string]*oasRequestBody `json:"requestBodies"`
+	Responses     map[string]*oasResponse    `json:"responses"`
+}
+
+// oasReference is the $ref of a Reference Object to a component.
+type oasReference struct {
+	Ref string `json:"$ref"`
+}
+
+func (r *oasReference) reference() string { return r.Ref }
+
+type oasParameter struct {
+	oasReference
+
+	Name     string                   `json:"name"`
+	In       string                   `json:"in"`
+	Required bool                     `json:"required"`
+	Schema   any                      `json:"schema"`
+	Content  map[string]*oasMediaType `json:"content"`
+}
+
+type oasRequestBody struct {
+	oasReference
+
+	Content map[string]*oasMediaType `json:"content"`
+}
+
+type oasResponse struct {
+	oasReference
+
+	Content map[string]*oasMediaType `json:"content"`
+}
+
+type oasMediaType struct {
+	Schema     any `json:"schema"`
+	ItemSchema any `json:"itemSchema"`
+}
+
+// resolveRef follows Reference Objects to components of kind, such as
+// "responses", until it reaches a definition.
+func resolveRef[P interface{ reference() string }](components map[string]P, v P, kind string) (P, error) {
+	for range len(components) + 1 {
+		ref := v.reference()
+		if ref == "" {
+			return v, nil
+		}
+		name, ok := strings.CutPrefix(ref, "#/components/"+kind+"/")
+		next, found := components[name]
+		if !ok || !found {
+			var zero P
+			return zero, fmt.Errorf("unresolved reference %q", ref)
+		}
+		v = next
+	}
+	var zero P
+	return zero, fmt.Errorf("reference cycle through %q", v.reference())
+}
+
+// errNoWorkTree reports that the output is outside a Git work tree, so there
+// is no release to compare with.
+var errNoWorkTree = errors.New("not in a Git work tree")
+
+// releaseBaseline reads documents from the most recent tag reachable from HEAD.
+type releaseBaseline struct {
+	dir string // Existing directory that Git commands and paths are relative to.
+	tag string
+}
+
+// findBaseline returns errNoWorkTree when dir is outside a Git work tree. A work tree
+// must have the release history: a shallow clone or a missing tag is an error
+// rather than a skipped check.
+func findBaseline(dir string) (*releaseBaseline, error) {
+	for {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			break
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil, fmt.Errorf("no existing ancestor of %s", dir)
+		}
+		dir = parent
+	}
+	b := &releaseBaseline{dir: dir}
+	shallow, err := b.git("rev-parse", "--is-shallow-repository")
+	if err != nil {
+		if strings.Contains(err.Error(), "not a git repository") {
+			return nil, errNoWorkTree
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(string(shallow)) == "true" {
+		return nil, errors.New("compare with the previous release tag: the clone is shallow; fetch the full history and tags (git fetch --unshallow --tags, or actions/checkout fetch-depth: 0)")
+	}
+	tag, err := b.git("describe", "--tags", "--abbrev=0", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("compare with the previous release tag: %w; fetch tags with git fetch --tags", err)
+	}
+	b.tag = strings.TrimSpace(string(tag))
+	return b, nil
+}
+
+// surface returns the surface of the OpenAPI document released at path, or an
+// error wrapping fs.ErrNotExist when the tag lacks it.
+func (b *releaseBaseline) surface(path string) (*apiSurface, error) {
+	rel, err := filepath.Rel(b.dir, path)
+	if err != nil {
+		return nil, err
+	}
+	// Paths are relative to the command's directory; -z keeps them unquoted.
+	entry, err := b.git("ls-tree", "-z", "-l", b.tag, "--", filepath.ToSlash(rel))
+	if err != nil {
+		return nil, err
+	}
+	if len(entry) == 0 {
+		return nil, fmt.Errorf("%s:%s: %w", b.tag, rel, fs.ErrNotExist)
+	}
+	meta, _, _ := strings.Cut(string(entry), "\t")
+	fields := strings.Fields(meta)
+	if len(fields) != 4 || fields[1] != "blob" {
+		return nil, fmt.Errorf("%s:%s is not a file", b.tag, rel)
+	}
+	if size, err := strconv.ParseInt(fields[3], 10, 64); err != nil || size > maxBaselineSize {
+		return nil, fmt.Errorf("%s:%s has unsupported size %q", b.tag, rel, fields[3])
+	}
+	data, err := b.git("cat-file", "blob", fields[2])
+	if err != nil {
+		return nil, err
+	}
+	s, err := parseSurface(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s:%s: %w", b.tag, rel, err)
+	}
+	return s, nil
+}
+
+func (b *releaseBaseline) git(args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // Arguments are Git subcommands and paths, never shell text.
+	cmd.Dir = b.dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(stdout, maxBaselineSize+1))
+	if err == nil && len(data) > maxBaselineSize {
+		err = errors.New("output too large")
+	}
+	if err != nil {
+		_ = cmd.Process.Kill()
+	}
+	if werr := cmd.Wait(); err == nil && werr != nil {
+		err = werr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return data, nil
+}
