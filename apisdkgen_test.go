@@ -1078,30 +1078,21 @@ func testGenerateCompatibility(t *testing.T) {
 		api.Languages = []Language{TypeScript}
 		return api
 	}
-	git := func(t *testing.T, dir string, args ...string) {
-		cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // Arguments are fixed test Git commands.
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %q: %v\n%s", args, err, out)
-		}
-	}
 	// repo returns a work tree with one commit and, when tags is set, tag
 	// v0.1.0 on it followed by tag v0.2.0 on a release of v1.
 	repo := func(t *testing.T, tags bool) string {
 		dir := t.TempDir()
-		git(t, dir, "init", "-q")
-		git(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
+		runGit(t, dir, "init", "-q")
+		runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
 		if tags {
-			git(t, dir, "tag", "v0.1.0")
+			runGit(t, dir, "tag", "v0.1.0")
 			api := newAPI(dir, NewVersion("v1", ".", released))
 			if err := api.Generate(); err != nil {
 				t.Fatal(err)
 			}
-			git(t, dir, "add", "-A")
-			git(t, dir, "commit", "-q", "-m", "release")
-			git(t, dir, "tag", "v0.2.0")
+			runGit(t, dir, "add", "-A")
+			runGit(t, dir, "commit", "-q", "-m", "release")
+			runGit(t, dir, "tag", "v0.2.0")
 		}
 		return dir
 	}
@@ -1120,7 +1111,7 @@ func testGenerateCompatibility(t *testing.T) {
 				t.Parallel()
 				dir := repo(t, tc.tags)
 				if !tc.tags {
-					git(t, dir, "tag", "v0.1.0")
+					runGit(t, dir, "tag", "v0.1.0")
 				}
 				api := newAPI(dir, tc.versions...)
 				if err := api.Generate(); err != nil {
@@ -1153,7 +1144,7 @@ func testGenerateCompatibility(t *testing.T) {
 		t.Run("shallow clone", func(t *testing.T) {
 			t.Parallel()
 			clone := filepath.Join(t.TempDir(), "clone")
-			git(t, t.TempDir(), "clone", "-q", "--depth", "1", "file://"+repo(t, true), clone)
+			runGit(t, t.TempDir(), "clone", "-q", "--depth", "1", "file://"+repo(t, true), clone)
 			api := newAPI(clone, NewVersion("v1", ".", released))
 			const want = "generate for verification: compare with the previous release tag: the clone is shallow; fetch the full history and tags (git fetch --unshallow --tags, or actions/checkout fetch-depth: 0)"
 			if err := api.Verify(); err == nil || err.Error() != want {
@@ -1161,6 +1152,18 @@ func testGenerateCompatibility(t *testing.T) {
 			}
 		})
 	})
+}
+
+// runGit runs a Git command in dir with a fixed identity and no user
+// configuration.
+func runGit(t *testing.T, dir string, args ...string) {
+	cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // Arguments are fixed test Git commands.
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %q: %v\n%s", args, err, out)
+	}
 }
 
 // specVersion returns a one-route version after applying change.

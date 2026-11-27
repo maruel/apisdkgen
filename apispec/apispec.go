@@ -1,4 +1,4 @@
-// Package apispec exposes shared API SDK generation specification types.
+// Package apispec exposes API SDK and storage schema specification types.
 //
 // JSON fields follow encoding/json presence and null rules: fields without
 // omitempty or omitzero are required, including nil pointers, slices, and maps
@@ -96,11 +96,8 @@ func (c *Config[C]) Validate() error {
 		if special.TSValidator != "" && (special.TSSource == "" || !isIdentifier(special.TSValidator) || special.TSValidate == "") {
 			return fmt.Errorf("SpecialTypes[%d]: TSValidator requires TypeScript source, a valid name, and TSValidate", i)
 		}
-		if special.JSONSchema != "" {
-			var schema map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(special.JSONSchema), &schema); err != nil || schema == nil {
-				return fmt.Errorf("SpecialTypes[%d]: JSONSchema must be a JSON object", i)
-			}
+		if special.JSONSchema != "" && !isJSONObject(special.JSONSchema) {
+			return fmt.Errorf("SpecialTypes[%d]: JSONSchema must be a JSON object", i)
 		}
 		for j, dep := range special.Dependencies {
 			if dep == nil {
@@ -301,7 +298,7 @@ type SpecialType struct {
 	Dependencies []reflect.Type
 	// JSONSchema is a JSON Schema 2020-12 object describing the wire value in
 	// the OpenAPI document. Without it, the schema is unconstrained and carries
-	// DocType as its description.
+	// DocType as its description. [Storage] requires it.
 	JSONSchema string
 	// TSValidator names an exported function in TSSource used by TSValidate.
 	TSValidator string
@@ -309,6 +306,82 @@ type SpecialType struct {
 	// in the corresponding source so generated-name collisions can be rejected.
 	KotlinSymbols []string
 	SwiftSymbols  []string
+}
+
+// Format selects the struct tags and presence rules of a persisted encoding.
+type Format string
+
+const (
+	// JSON follows encoding/json field selection, like SDK DTOs. The reader
+	// decodes an absent key as its zero value, so no field is required, and
+	// reads null into a field, element, or map value as nil or a no-op, so
+	// each admits null. A non-interface value with a SpecialTypes entry keeps
+	// its explicit schema verbatim, since its UnmarshalJSON receives the null;
+	// a pointer or an interface with an entry admits null, since the reader
+	// sets it to nil without that call.
+	JSON Format = "JSON"
+	// TOML follows github.com/pelletier/go-toml/v2 decoding. An absent key
+	// decodes as its zero value, so no field is required, and TOML has no null.
+	// A "-" tag hides a field and a tag name renames it; tag options do not
+	// change decoding. An embedded struct without a tag name is flattened after
+	// the fields of its level, and the first field of a name wins. A byte
+	// slice has no TOML form and needs a SpecialTypes entry.
+	TOML Format = "TOML"
+)
+
+// Storage describes the Go types persisted in one format, such as the records
+// of a JSON Lines table or a configuration file. Its schema defines every
+// named type reachable from Types through the fields that Format reads.
+//
+// Interface types and types with a custom marshaler or unmarshaler need an
+// entry in SpecialTypes: for JSON, a JSON or text one; for TOML, a text one.
+// Storage reads only the Type and JSONSchema of each entry, so it can share
+// entries with an SDK [Config].
+type Storage struct {
+	Format       Format
+	Types        []reflect.Type
+	SpecialTypes []SpecialType
+}
+
+// Validate checks the specification without reading the types' fields.
+func (s *Storage) Validate() error {
+	if s.Format != JSON && s.Format != TOML {
+		return fmt.Errorf("unsupported format %q; want %s or %s", s.Format, JSON, TOML)
+	}
+	specials := map[reflect.Type]struct{}{}
+	for i := range s.SpecialTypes {
+		special := &s.SpecialTypes[i]
+		if special.Type == nil {
+			return fmt.Errorf("SpecialTypes[%d]: type must not be nil", i)
+		}
+		if _, ok := specials[special.Type]; ok {
+			return fmt.Errorf("SpecialTypes[%d]: duplicate type %s", i, special.Type)
+		}
+		specials[special.Type] = struct{}{}
+		if !isJSONObject(special.JSONSchema) {
+			return fmt.Errorf("SpecialTypes[%d]: JSONSchema of %s must be a JSON object", i, special.Type)
+		}
+	}
+	if len(s.Types) == 0 {
+		return errors.New("at least one storage type is required")
+	}
+	for i, t := range s.Types {
+		if err := validateNamedType("storage", t); err != nil {
+			return fmt.Errorf("types[%d]: %w", i, err)
+		}
+		if slices.Contains(s.Types[:i], t) {
+			return fmt.Errorf("types[%d]: duplicate type %s", i, t)
+		}
+		if _, ok := specials[t]; ok {
+			return fmt.Errorf("types[%d]: %s has a SpecialTypes entry; list the types that hold it", i, t)
+		}
+	}
+	return nil
+}
+
+func isJSONObject(s string) bool {
+	var schema map[string]json.RawMessage
+	return json.Unmarshal([]byte(s), &schema) == nil && schema != nil
 }
 
 func validateNamedType(label string, t reflect.Type) error {

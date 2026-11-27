@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "testStoredItem": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      }
+    },
+    "testStoredItems": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/testStoredItem"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "testStoredRow": {
+      "type": "object",
+      "description": "testStoredRow is one persisted row.",
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blob": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "contentEncoding": "base64"
+        },
+        "byID": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "propertyNames": {
+            "type": "string",
+            "format": "int64",
+            "pattern": "^-?[0-9]+$"
+          }
+        },
+        "byState": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/testStoredState"
+          }
+        },
+        "extra": {},
+        "hash": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "items": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/testStoredItems"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labels": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Name identifies the row."
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/testStoredRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "small": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": -128,
+          "maximum": 127
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/testStoredState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "testStoredState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "done"
+      ],
+      "description": "testStoredState is a row's lifecycle.\n\n- `active`: testStoredStateActive accepts changes."
+    }
+  }
+}

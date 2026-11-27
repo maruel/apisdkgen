@@ -1,9 +1,10 @@
-# apisdkgen - Go API SDK generator
+# apisdkgen - Go API and storage contract generator
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/maruel/apisdkgen.svg)](https://pkg.go.dev/github.com/maruel/apisdkgen)
 
 Generate typed TypeScript, Kotlin, and Swift SDKs and an API reference from Go
-DTOs and route definitions.
+DTOs and route definitions, and a JSON Schema for Go types persisted as JSON or
+TOML.
 
 Define an `apispec.Config` for each API version, then register the versions in
 one generated package from your application's generation command:
@@ -21,6 +22,22 @@ most recent Git tag reachable from HEAD, comparing each version's
 `API.<version>.openapi.json` with the released one. A shallow clone or a clone
 without tags fails, like the default `actions/checkout`; set `fetch-depth: 0`
 on it.
+
+Describe each persisted format with an `apispec.Storage` and write its schema
+beside the package that declares the types:
+
+```go
+schema := apisdkgen.NewStorageSchema("data/v1/schema.json", apispec.Storage{
+    Format: apispec.JSON,
+    Types:  []reflect.Type{reflect.TypeFor[v1.Record]()},
+})
+err := schema.Generate()
+```
+
+`Generate` and `Verify` reject a schema that no longer accepts data written by
+the release in the previous tag, such as a removed field or a changed field
+type. A JSON field accepts null unless its type has a `SpecialTypes` entry and
+is neither a pointer nor an interface.
 
 See the [Go documentation](https://pkg.go.dev/github.com/maruel/apisdkgen)
 for the generator and specification contracts.

@@ -28,6 +28,17 @@ type docRegistry[C ~string] struct {
 	fieldDoc   map[string]map[string]string // Go type name → Go field name → doc comment text
 	aliases    []aliasInfo                  // named-string types with their constants
 	aliasNames map[string]struct{}          // set of alias type names for all target languages
+	// storage is the format of a storage schema, or empty for SDK outputs.
+	storage apispec.Format
+}
+
+// schemaRef returns the JSON Schema reference to the definition of a named
+// type: a component schema of the OpenAPI document or a storage $defs entry.
+func (d *docRegistry[C]) schemaRef(name string) string {
+	if d.storage != "" {
+		return defsRefPrefix + name
+	}
+	return schemaRefPrefix + name
 }
 
 // addConfiguredErrorCodeAlias makes the API-owned error-code type available to
@@ -2946,6 +2957,41 @@ func jsonFields[C ~string](cfg *apispec.Config[C], t reflect.Type) ([]jsonField,
 		}
 	}
 	return fields, nil
+}
+
+// schemaField is a struct field as a format encodes it.
+type schemaField struct {
+	field    reflect.StructField
+	owner    reflect.Type // The struct that declares the field.
+	name     string
+	optional bool // A writer may omit the field.
+	nullable bool // A writer may encode the field as null.
+}
+
+// schemaFields returns the fields of struct t that format reads and writes; an
+// empty format is JSON, like an SDK DTO. A storage reader decodes an absent key
+// as its zero value, so no storage field is required.
+func schemaFields[C ~string](cfg *apispec.Config[C], format apispec.Format, t reflect.Type) ([]schemaField, error) {
+	if format == apispec.TOML {
+		return tomlFields(t), nil
+	}
+	fields, err := jsonFields(cfg, t)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schemaField, len(fields))
+	for i, f := range fields {
+		name, opts := parseJSONTag(f.field.Tag.Get("json"))
+		if name == "" {
+			name = f.field.Name
+		}
+		omittable := jsonOmittable(f.field.Type, opts)
+		// The reader of a storage field accepts null as described by
+		// openAPISchema, whatever the writer emits.
+		nullable := format != "" || !omittable || jsonThreeState(cfg, f.field.Type, opts)
+		out[i] = schemaField{field: f.field, owner: f.owner, name: name, optional: omittable || format != "", nullable: nullable}
+	}
+	return out, nil
 }
 
 // snakeToPascal converts SCREAMING_SNAKE_CASE to PascalCase ("BAD_REQUEST" → "BadRequest").

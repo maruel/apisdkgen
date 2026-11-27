@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -129,7 +130,11 @@ func generateOpenAPI[C ~string](d *docRegistry[C], path, version string, out *pr
 		Info:    openAPIInfo{Title: title, Version: version, Description: d.cfg.APIDocIntro},
 		Paths:   map[string]*openAPIPathItem{},
 	}
-	schemas, err := openAPISchemas(d)
+	types, err := walkSDKTypes(d.cfg, sdkSeedTypes(d.cfg))
+	if err != nil {
+		return err
+	}
+	schemas, err := schemaDefinitions(d, types)
 	if err != nil {
 		return err
 	}
@@ -206,13 +211,9 @@ func openAPIPath(path string) string {
 	return path
 }
 
-// openAPISchemas returns component schemas for every SDK type reachable from
-// routes, ExtraSeeds, and special-type dependencies, and for each string enum.
-func openAPISchemas[C ~string](d *docRegistry[C]) (map[string]*jsonSchema, error) {
-	types, err := walkSDKTypes(d.cfg, sdkSeedTypes(d.cfg))
-	if err != nil {
-		return nil, err
-	}
+// schemaDefinitions returns a schema for each named type in types and each
+// string enum, keyed by type name.
+func schemaDefinitions[C ~string](d *docRegistry[C], types []reflect.Type) (map[string]*jsonSchema, error) {
 	schemas := map[string]*jsonSchema{}
 	// The configured error-code enum may be declared outside the DTO graph.
 	for i := range d.aliases {
@@ -242,12 +243,12 @@ func openAPISchemas[C ~string](d *docRegistry[C]) (map[string]*jsonSchema, error
 			}
 			s = &jsonSchema{Type: "array", Items: items}
 		case t.Kind() == reflect.Map:
-			values, err := openAPISchema(d, t.Elem(), true)
-			if err != nil {
+			var err error
+			if s, err = openAPIMapSchema(d, t); err != nil {
 				return nil, fmt.Errorf("%s: %w", t.Name(), err)
 			}
-			s = &jsonSchema{Type: "object", AdditionalProperties: values}
 		case t.Kind() == reflect.Struct:
+			var err error
 			if s, err = openAPIStructSchema(d, t); err != nil {
 				return nil, err
 			}
@@ -364,6 +365,8 @@ type jsonSchema struct {
 	Type                 any                    `json:"type,omitempty"`
 	Format               string                 `json:"format,omitempty"`
 	Minimum              *int                   `json:"minimum,omitempty"`
+	Maximum              *int                   `json:"maximum,omitempty"`
+	Pattern              string                 `json:"pattern,omitempty"`
 	ContentEncoding      string                 `json:"contentEncoding,omitempty"`
 	ContentMediaType     string                 `json:"contentMediaType,omitempty"`
 	ContentSchema        *jsonSchema            `json:"contentSchema,omitempty"`
@@ -371,9 +374,12 @@ type jsonSchema struct {
 	Enum                 []string               `json:"enum,omitempty"`
 	Description          string                 `json:"description,omitempty"`
 	Items                *jsonSchema            `json:"items,omitempty"`
+	MinItems             *int                   `json:"minItems,omitempty"`
+	MaxItems             *int                   `json:"maxItems,omitempty"`
 	Properties           map[string]*jsonSchema `json:"properties,omitempty"`
 	Required             []string               `json:"required,omitempty"`
 	AdditionalProperties *jsonSchema            `json:"additionalProperties,omitempty"`
+	PropertyNames        *jsonSchema            `json:"propertyNames,omitempty"`
 	AllOf                []*jsonSchema          `json:"allOf,omitempty"`
 	AnyOf                []*jsonSchema          `json:"anyOf,omitempty"`
 	OneOf                []*jsonSchema          `json:"oneOf,omitempty"`
@@ -383,8 +389,31 @@ type jsonSchema struct {
 }
 
 // openAPISchema maps a Go type to a fresh schema following goTypeToDocValue:
-// nullable admits null for pointers, slices, and maps.
+// nullable admits null for pointers, slices, and maps. In a JSON storage
+// schema, nullable marks a position that encoding/json reads null into: it
+// admits null unless a value has a SpecialTypes entry, whose UnmarshalJSON
+// receives the null; a pointer or an interface is set to nil without that
+// call. TOML has no null.
 func openAPISchema[C ~string](d *docRegistry[C], t reflect.Type, nullable bool) (*jsonSchema, error) {
+	if nullable && d.storage == apispec.JSON {
+		if t.Kind() == reflect.Pointer {
+			inner, err := openAPISchema(d, t.Elem(), false)
+			if err != nil {
+				return nil, err
+			}
+			return inner.orNull(), nil
+		}
+		s, err := openAPISchema(d, t, false)
+		if err != nil {
+			return nil, err
+		}
+		// An empty schema already admits null.
+		if m := lookupSpecial(d.cfg, t); m != nil && (t.Kind() != reflect.Interface || isEmptyJSONObject(m.JSONSchema)) {
+			return s, nil
+		}
+		return s.orNull(), nil
+	}
+	nullable = nullable && d.storage == ""
 	if t.Kind() == reflect.Pointer {
 		inner, err := openAPISchema(d, t.Elem(), true)
 		if err != nil {
@@ -403,15 +432,15 @@ func openAPISchema[C ~string](d *docRegistry[C], t reflect.Type, nullable bool) 
 		return inner.orNull(), nil
 	}
 	if m := lookupSpecial(d.cfg, t); m != nil {
-		if m.JSONSchema != "" {
-			return &jsonSchema{raw: json.RawMessage(m.JSONSchema)}, nil
+		if m.JSONSchema == "" {
+			return &jsonSchema{Description: m.DocType}, nil
 		}
-		return &jsonSchema{Description: m.DocType}, nil
+		return &jsonSchema{raw: json.RawMessage(m.JSONSchema)}, nil
 	}
 	if t.Name() != "" && isSDKPkg(d.cfg, t.PkgPath()) {
 		switch t.Kind() {
 		case reflect.Slice, reflect.Map, reflect.String, reflect.Struct:
-			return &jsonSchema{Ref: "#/components/schemas/" + t.Name()}, nil
+			return &jsonSchema{Ref: d.schemaRef(t.Name())}, nil
 		default:
 			// Named scalars are described inline by their kind.
 		}
@@ -426,8 +455,20 @@ func openAPISchema[C ~string](d *docRegistry[C], t reflect.Type, nullable bool) 
 		return &jsonSchema{Type: "integer", Format: "int64"}, nil
 	case reflect.Int32:
 		return &jsonSchema{Type: "integer", Format: "int32"}, nil
-	case reflect.Uint64:
+	case reflect.Int8:
+		return &jsonSchema{Type: "integer", Minimum: new(math.MinInt8), Maximum: new(math.MaxInt8)}, nil
+	case reflect.Int16:
+		return &jsonSchema{Type: "integer", Minimum: new(math.MinInt16), Maximum: new(math.MaxInt16)}, nil
+	case reflect.Uint8:
+		return &jsonSchema{Type: "integer", Minimum: new(0), Maximum: new(math.MaxUint8)}, nil
+	case reflect.Uint16:
+		return &jsonSchema{Type: "integer", Minimum: new(0), Maximum: new(math.MaxUint16)}, nil
+	case reflect.Uint32:
+		return &jsonSchema{Type: "integer", Minimum: new(0), Maximum: new(math.MaxUint32)}, nil
+	case reflect.Uint, reflect.Uint64:
 		return &jsonSchema{Type: "integer", Minimum: new(0)}, nil
+	case reflect.Float32:
+		return &jsonSchema{Type: "number", Format: "float"}, nil
 	case reflect.Float64:
 		return &jsonSchema{Type: "number", Format: "double"}, nil
 	case reflect.Bool:
@@ -438,12 +479,14 @@ func openAPISchema[C ~string](d *docRegistry[C], t reflect.Type, nullable bool) 
 			return nil, err
 		}
 		return &jsonSchema{Type: "array", Items: items}, nil
-	case reflect.Map:
-		values, err := openAPISchema(d, t.Elem(), true)
+	case reflect.Array:
+		items, err := openAPISchema(d, t.Elem(), true)
 		if err != nil {
 			return nil, err
 		}
-		return &jsonSchema{Type: "object", AdditionalProperties: values}, nil
+		return &jsonSchema{Type: "array", Items: items, MinItems: new(t.Len()), MaxItems: new(t.Len())}, nil
+	case reflect.Map:
+		return openAPIMapSchema(d, t)
 	case reflect.Struct:
 		// Clients name a struct outside SDKPackagePaths without declaring it.
 		return &jsonSchema{Description: "Undeclared Go type " + t.String() + "."}, nil
@@ -452,28 +495,57 @@ func openAPISchema[C ~string](d *docRegistry[C], t reflect.Type, nullable bool) 
 	}
 }
 
+// openAPIMapSchema describes a map's values and, in a storage schema, its keys
+// unless they are plain strings: integers by their decimal form and size as
+// format, and a named string type or a SpecialTypes entry by its schema.
+func openAPIMapSchema[C ~string](d *docRegistry[C], t reflect.Type) (*jsonSchema, error) {
+	values, err := openAPISchema(d, t.Elem(), true)
+	if err != nil {
+		return nil, err
+	}
+	s := &jsonSchema{Type: "object", AdditionalProperties: values}
+	if d.storage == "" {
+		return s, nil
+	}
+	k := t.Key()
+	if lookupSpecial(d.cfg, k) != nil || k.Kind() == reflect.String && k.PkgPath() != "" {
+		s.PropertyNames, err = openAPISchema(d, k, false)
+		return s, err
+	}
+	switch k.Kind() {
+	case reflect.Int, reflect.Int64:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: "int64", Pattern: "^-?[0-9]+$"}
+	case reflect.Int8, reflect.Int16, reflect.Int32:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: k.Kind().String(), Pattern: "^-?[0-9]+$"}
+	case reflect.Uint, reflect.Uint64:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: "uint64", Pattern: "^[0-9]+$"}
+	case reflect.Uint8, reflect.Uint16, reflect.Uint32:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: k.Kind().String(), Pattern: "^[0-9]+$"}
+	case reflect.String:
+		// Any string is a valid key.
+	default:
+		return nil, fmt.Errorf("unsupported map key type %s", k)
+	}
+	return s, nil
+}
+
 func openAPIStructSchema[C ~string](d *docRegistry[C], t reflect.Type) (*jsonSchema, error) {
-	fields, err := jsonFields(d.cfg, t)
+	fields, err := schemaFields(d.cfg, d.storage, t)
 	if err != nil {
 		return nil, err
 	}
 	s := &jsonSchema{Type: "object", Description: d.typeDoc[t.Name()]}
 	for _, f := range fields {
-		name, opts := parseJSONTag(f.field.Tag.Get("json"))
-		if name == "" {
-			name = f.field.Name
-		}
-		optional := jsonOmittable(f.field.Type, opts)
-		prop, err := openAPISchema(d, f.field.Type, !optional || jsonThreeState(d.cfg, f.field.Type, opts))
+		prop, err := openAPISchema(d, f.field.Type, f.nullable)
 		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", t.Name(), name, err)
+			return nil, fmt.Errorf("%s.%s: %w", t.Name(), f.name, err)
 		}
 		if s.Properties == nil {
 			s.Properties = map[string]*jsonSchema{}
 		}
-		s.Properties[name] = prop.withDescription(d.fieldDoc[f.owner.Name()][f.field.Name])
-		if !optional {
-			s.Required = append(s.Required, name)
+		s.Properties[f.name] = prop.withDescription(d.fieldDoc[f.owner.Name()][f.field.Name])
+		if !f.optional {
+			s.Required = append(s.Required, f.name)
 		}
 	}
 	return s, nil
@@ -573,3 +645,8 @@ func (s *jsonSchema) withDescription(doc string) *jsonSchema {
 
 // jsonSchemaFields marshals a jsonSchema's fields without its MarshalJSON method.
 type jsonSchemaFields jsonSchema
+
+func isEmptyJSONObject(s string) bool {
+	var m map[string]json.RawMessage
+	return json.Unmarshal([]byte(s), &m) == nil && m != nil && len(m) == 0
+}

@@ -1,5 +1,10 @@
-// Package apisdkgen generates typed client SDKs and API references.
-// It supports TypeScript, Kotlin, and Swift from Go DTO types and route definitions.
+// Package apisdkgen generates API and storage contracts from Go types.
+//
+// An [API] holds typed TypeScript, Kotlin, and Swift client SDKs, API
+// references, and OpenAPI documents generated from Go DTO types and route
+// definitions. A [StorageSchema] is the JSON Schema of Go types persisted as
+// JSON or TOML. Both reject changes that break what the most recent Git tag
+// released.
 //
 // SDK specifications are defined by each package in an exported, immutable
 // SDKAPI variable of type apispec.Config with that API's error-code type. The
@@ -260,12 +265,12 @@ func NewAPI(outputDir, name string, versions ...Version) API {
 // parameters is a request schema; only from responses, including SSE events
 // and errors, a response schema; otherwise, including schemas reached from
 // neither, both, and it follows both rules. The directions of the released
-// document apply. Descriptions, examples, and key order never count. A version
-// absent from the tag is unreleased and may change freely. A released version
-// absent from the API is not compared, so retiring it is not reported. The
-// work tree must hold the tags and must not be a shallow clone. Ship a breaking
-// change as a new version. Outside a Git work tree there is no baseline and no
-// comparison.
+// document apply. Descriptions, defaults, examples, and key order never count.
+// A version absent from the tag is unreleased and may change freely. A
+// released version absent from the API is not compared, so retiring it is not
+// reported. The work tree must hold the tags and must not be a shallow clone.
+// Ship a breaking change as a new version. Outside a Git work tree there is no
+// baseline and no comparison.
 //
 // Unchanged files and supported caches in selected language packages are preserved.
 // Preparation errors leave existing output unchanged. Publication errors may leave
@@ -284,23 +289,8 @@ func (api *API) Generate() error {
 		return err
 	}
 	for _, path := range out.paths() {
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		if err := writeOutput(path, out.files[path]); err != nil {
 			return err
-		}
-		previous, err := readOutput(path, len(out.files[path]))
-		if err == nil && string(previous) == out.files[path] {
-			continue
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("read output %s: %w", path, err)
-		}
-		if err == nil {
-			if err := os.Remove(path); err != nil {
-				return fmt.Errorf("replace output %s: %w", path, err)
-			}
-		}
-		if err := os.WriteFile(path, []byte(out.files[path]), 0o600); err != nil {
-			return fmt.Errorf("write output %s: %w", path, err)
 		}
 	}
 	return nil
@@ -448,7 +438,7 @@ func (api *API) checkCompatibility(versions []Version, out *preparedOutput) erro
 	var breaks []string
 	for _, version := range versions {
 		path := api.openAPIFile(version.name)
-		old, err := base.surface(path)
+		old, err := base.surface(path, parseSurface)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -585,6 +575,29 @@ func (out *verifyOutput) checkFile(path, content string) error {
 	return nil
 }
 
+// writeOutput replaces path with content unless it already holds it.
+func writeOutput(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	previous, err := readOutput(path, len(content))
+	if err == nil && string(previous) == content {
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read output %s: %w", path, err)
+	}
+	if err == nil {
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("replace output %s: %w", path, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("write output %s: %w", path, err)
+	}
+	return nil
+}
+
 // readOutput bounds comparison reads to the expected length plus one mismatch byte.
 func readOutput(path string, size int) ([]byte, error) {
 	// #nosec G304 -- The caller compares only paths in its prepared generated package.
@@ -603,7 +616,11 @@ func generateVersion[C ~string](version, sourceDir string, output outputPaths, c
 	if err := output.validate(&config); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
-	docs, err := loadDocsInDir(sourceDir, &config)
+	types, err := walkSDKTypes(&config, sdkSeedTypes(&config))
+	if err != nil {
+		return fmt.Errorf("loading docs: %w", err)
+	}
+	docs, err := loadDocsInDir(sourceDir, &config, types)
 	if err != nil {
 		return fmt.Errorf("loading docs: %w", err)
 	}

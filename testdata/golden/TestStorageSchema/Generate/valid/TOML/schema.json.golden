@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "testStoredState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "done"
+      ],
+      "description": "testStoredState is a row's lifecycle.\n\n- `active`: testStoredStateActive accepts changes."
+    },
+    "testTOMLFile": {
+      "type": "object",
+      "properties": {
+        "Verbose": {
+          "type": "boolean"
+        },
+        "backup": {
+          "$ref": "#/$defs/testTOMLServer"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "level": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "mirror": {
+          "$ref": "#/$defs/testTOMLServer"
+        },
+        "mode": {
+          "$ref": "#/$defs/testStoredState"
+        },
+        "named": {
+          "$ref": "#/$defs/testTOMLPath"
+        },
+        "ports": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string",
+            "format": "uint16",
+            "pattern": "^[0-9]+$"
+          }
+        },
+        "server": {
+          "$ref": "#/$defs/testTOMLServer"
+        },
+        "timeout": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "weight": {
+          "type": "number",
+          "format": "float"
+        }
+      }
+    },
+    "testTOMLPath": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "testTOMLServer": {
+      "type": "object",
+      "properties": {
+        "http": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

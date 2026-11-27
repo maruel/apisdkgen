@@ -1,0 +1,610 @@
+// Tests for storage schema generation, verification, and release compatibility.
+
+package apisdkgen
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"testing"
+
+	"github.com/maruel/apisdkgen/apispec"
+	"github.com/pelletier/go-toml/v2"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+type testStoredState string
+
+// testStoredTime encodes as JSON with its own methods.
+type testStoredTime int64
+
+func (v testStoredTime) MarshalJSON() ([]byte, error) {
+	return strconv.AppendInt(nil, int64(v), 10), nil
+}
+
+func (v *testStoredTime) UnmarshalJSON(b []byte) error {
+	n, err := strconv.ParseInt(string(b), 10, 64)
+	*v = testStoredTime(n)
+	return err
+}
+
+// testStoredRecord decodes with its own method only.
+type testStoredRecord struct{}
+
+func (*testStoredRecord) UnmarshalJSON([]byte) error { return nil }
+
+// testStoredValue is an interface persisted through an explicit schema.
+type testStoredValue interface{ storedValue() }
+
+type testStoredText string
+
+func (testStoredText) storedValue() {}
+
+type testStoredBase struct {
+	ID int64 `json:"id"`
+}
+
+type testStoredItem struct {
+	Count int `json:"count"`
+}
+
+type testStoredItems []testStoredItem
+
+type testStoredRow struct {
+	testStoredBase
+
+	Name   string            `json:"name"`
+	Note   string            `json:"note,omitempty"`
+	Parent *testStoredRow    `json:"parent,omitempty"`
+	State  testStoredState   `json:"state"`
+	Tags   []string          `json:"tags"`
+	Labels map[string]string `json:"labels,omitzero"`
+	Blob   []byte            `json:"blob,omitempty"`
+	At     testStoredTime    `json:"at"`
+	Items  testStoredItems   `json:"items"`
+	Extra  any               `json:"extra,omitempty"`
+	Cache  string            `json:"-"`
+
+	Index   uint32                  `json:"index"`
+	Small   int8                    `json:"small"`
+	Ratio   float32                 `json:"ratio"`
+	Hash    [2]byte                 `json:"hash"`
+	ByState map[testStoredState]int `json:"byState"`
+	ByID    map[int64]string        `json:"byID"`
+	Value   testStoredValue         `json:"value"`
+}
+
+type testTOMLLog struct {
+	Level string `toml:"level"`
+	Debug bool   `toml:"debug"`
+}
+
+type testTOMLPath struct {
+	Path string `toml:"path"`
+}
+
+type testTOMLServer struct {
+	HTTP string `toml:"http"`
+}
+
+type testTOMLFile struct {
+	testTOMLLog
+	testTOMLPath `toml:"named"`
+
+	Level   int              `toml:"level"`
+	Server  testTOMLServer   `toml:"server"`
+	Backup  *testTOMLServer  `toml:"backup,omitempty"`
+	Mirror  testTOMLServer   `toml:"mirror,inline"`
+	Mode    testStoredState  `toml:"mode"`
+	Hosts   []string         `toml:"hosts"`
+	Limits  map[string]int64 `toml:"limits"`
+	Timeout testStoredTime   `toml:"timeout"`
+	Secret  string           `toml:"-"`
+	Verbose bool
+	Ports   map[uint16]string `toml:"ports"`
+	Weight  float32           `toml:"weight"`
+}
+
+// testStorageSource documents the fixtures like a consumer's data package.
+const testStorageSource = `package v1
+
+// testStoredRow is one persisted row.
+type testStoredRow struct {
+	// Name identifies the row.
+	Name string
+}
+
+// testStoredState is a row's lifecycle.
+type testStoredState string
+
+const (
+	// testStoredStateActive accepts changes.
+	testStoredStateActive testStoredState = "active"
+	testStoredStateDone   testStoredState = "done"
+)
+`
+
+func TestStorageSchema(t *testing.T) {
+	t.Parallel()
+	timeSchema := apispec.SpecialType{Type: reflect.TypeFor[testStoredTime](), JSONSchema: `{"type": "integer", "minimum": 0}`}
+	asJSON := func(types ...reflect.Type) apispec.Storage {
+		return apispec.Storage{Format: apispec.JSON, Types: types}
+	}
+	asTOML := func(types ...reflect.Type) apispec.Storage {
+		return apispec.Storage{Format: apispec.TOML, Types: types}
+	}
+	// schemaPath returns the schema path of a data package holding source.
+	schemaPath := func(t *testing.T, dir, source string) string {
+		path := filepath.Join(dir, "data", "v1", "schema.json")
+		writeStorageSource(t, path, source)
+		return path
+	}
+	t.Run("Generate", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			t.Run("JSON", func(t *testing.T) {
+				t.Parallel()
+				spec := asJSON(reflect.TypeFor[testStoredRow]())
+				spec.SpecialTypes = []apispec.SpecialType{timeSchema, {Type: reflect.TypeFor[any](), JSONSchema: `{}`}, {Type: reflect.TypeFor[testStoredValue](), JSONSchema: `{"type": "string"}`}}
+				row := testStoredRow{
+					ID: 1, Name: "a", Note: "b", State: "done", Tags: []string{"c"},
+					Labels: map[string]string{"d": "e"}, Blob: []byte("f"), At: 2, Items: testStoredItems{{Count: 3}}, Extra: []any{nil},
+					Index: 4, Small: -5, Ratio: 0.5, Hash: [2]byte{6, 7}, ByState: map[testStoredState]int{"done": 8}, ByID: map[int64]string{-9: "g"}, Value: testStoredText("h"),
+				}
+				row.Parent = &testStoredRow{Name: "parent", State: "active"}
+				schema := generateStorage(t, schemaPath(t, t.TempDir(), testStorageSource), spec)
+				data, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				validateStored(t, schema, "testStoredRow", value)
+				// Every key may be absent.
+				validateStored(t, schema, "testStoredRow", map[string]any{})
+			})
+			t.Run("TOML", func(t *testing.T) {
+				t.Parallel()
+				file := testTOMLFile{
+					testTOMLLog: testTOMLLog{Level: "shadowed", Debug: true}, Path: "a",
+					Level: 1, Server: testTOMLServer{HTTP: "b"}, Backup: &testTOMLServer{HTTP: "c"}, Mirror: testTOMLServer{HTTP: "d"},
+					Mode: "active", Hosts: []string{"e"}, Limits: map[string]int64{"f": 2}, Timeout: 3, Secret: "g", Verbose: true,
+					Ports: map[uint16]string{80: "h"}, Weight: 0.5,
+				}
+				schema := generateStorage(t, schemaPath(t, t.TempDir(), testStorageSource), asTOML(reflect.TypeFor[testTOMLFile]()))
+				data, err := toml.Marshal(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var value map[string]any
+				if err := toml.Unmarshal(data, &value); err != nil {
+					t.Fatal(err)
+				}
+				validateStored(t, schema, "testTOMLFile", value)
+				// Every key may be absent.
+				validateStored(t, schema, "testTOMLFile", map[string]any{})
+			})
+			t.Run("outside a Git work tree", func(t *testing.T) {
+				t.Parallel()
+				s := NewStorageSchema(schemaPath(t, t.TempDir(), "package v1\n"), asJSON(reflect.TypeFor[testStoredItem]()))
+				if err := s.Generate(); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Verify(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name string
+				spec apispec.Storage
+				want string
+			}{
+				{"invalid specification", apispec.Storage{Format: apispec.JSON}, "invalid storage specification: at least one storage type is required"},
+				{"marshaler without schema", asJSON(reflect.TypeFor[testStoredRow]()),
+					"testStoredRow.At: apisdkgen.testStoredTime has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes"},
+				{"unmarshaler without schema", asJSON(reflect.TypeFor[testStoredRecord]()),
+					"apisdkgen.testStoredRecord has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes"},
+				{"interface without schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredRow]()}, SpecialTypes: []apispec.SpecialType{timeSchema}},
+					"testStoredRow.Extra: interface type interface {} needs a JSONSchema in SpecialTypes"},
+				{"TOML byte slice", asTOML(reflect.TypeFor[testStoredItemBytes]()), "testStoredItemBytes.Data: byte slice []uint8 has no TOML form; give it a JSONSchema in SpecialTypes"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					path := schemaPath(t, t.TempDir(), "package v1\n")
+					want := tc.want
+					if tc.spec.Validate() == nil {
+						want = "storage schema " + path + ": " + want
+					}
+					s := NewStorageSchema(path, tc.spec)
+					if err := s.Generate(); err == nil || err.Error() != want {
+						t.Fatalf("Generate: %v; want %s", err, want)
+					}
+				})
+			}
+		})
+	})
+	t.Run("Verify", func(t *testing.T) {
+		t.Parallel()
+		path := schemaPath(t, t.TempDir(), "package v1\n")
+		s := NewStorageSchema(path, asJSON(reflect.TypeFor[testStoredItem]()))
+		if err := s.Verify(); err == nil || err.Error() != "storage schema is stale:\nmissing: "+path {
+			t.Fatalf("Verify: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Verify(); err == nil || err.Error() != "storage schema is stale:\nchanged: "+path {
+			t.Fatalf("Verify: %v", err)
+		}
+	})
+	t.Run("compatibility", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git is not installed")
+		}
+		const enumAB = "package v1\ntype E string\nconst (EA E = \"a\"; EB E = \"b\")\n"
+		const enumA = "package v1\ntype E string\nconst EA E = \"a\"\n"
+		withTime := func(s apispec.Storage, schema string) apispec.Storage {
+			s.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testStoredTime](), JSONSchema: schema}}
+			return s
+		}
+		// release returns the schema path of a work tree whose tag v1.0.0
+		// releases the schema of old, generated beside source.
+		release := func(t *testing.T, old apispec.Storage, source string) string {
+			dir := t.TempDir()
+			runGit(t, dir, "init", "-q")
+			runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
+			runGit(t, dir, "tag", "v0.1.0")
+			path := generatePath(t, schemaPath(t, dir, source), old)
+			runGit(t, dir, "add", "-A")
+			runGit(t, dir, "commit", "-q", "-m", "release")
+			runGit(t, dir, "tag", "v1.0.0")
+			return path
+		}
+		type change struct {
+			name                 string
+			old, cur             apispec.Storage
+			oldSource, curSource string
+		}
+		// regenerate replaces the source of tc's released schema and generates
+		// its current schema.
+		regenerate := func(t *testing.T, tc *change) (string, error) {
+			oldSource := cmp.Or(tc.oldSource, "package v1\n")
+			path := release(t, tc.old, oldSource)
+			writeStorageSource(t, path, cmp.Or(tc.curSource, oldSource))
+			s := NewStorageSchema(path, tc.cur)
+			return path, s.Generate()
+		}
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []change{
+				{name: "field without omitempty added", old: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+						B string `json:"b"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
+				{name: "omitempty added and pointer becomes a value", old: asJSON(func() reflect.Type {
+					type T struct {
+						Tags []string `json:"tags"`
+						N    *int     `json:"n"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						Tags []string `json:"tags,omitempty"`
+						N    int      `json:"n"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
+				{name: "enum value added", old: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						E E `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						E E `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), oldSource: enumA, curSource: enumAB},
+				{name: "explicit schema default changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "default": 0}`),
+					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "default": 1}`)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					if _, err := regenerate(t, &tc); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			t.Run("unreleased schema", func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				runGit(t, dir, "init", "-q")
+				runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
+				runGit(t, dir, "tag", "v1.0.0")
+				generatePath(t, schemaPath(t, dir, "package v1\n"), asJSON(reflect.TypeFor[testStoredItem]()))
+			})
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				change
+
+				want string
+			}{
+				{change{name: "type removed", old: asJSON(reflect.TypeFor[testStoredItem](), reflect.TypeFor[testStoredBase]()), cur: asJSON(reflect.TypeFor[testStoredItem]())},
+					"type testStoredBase: removed"},
+				{change{name: "kind changed", old: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T string
+					return reflect.TypeFor[T]()
+				}())}, `type T: kind changed from "object" to "other"`},
+				{change{name: "enum value removed", old: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						E E `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						E E `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), oldSource: enumAB, curSource: enumA}, `type E: value "b" removed`},
+				{change{name: "definition changed", old: asJSON(func() reflect.Type {
+					type L []string
+					return reflect.TypeFor[L]()
+				}()), cur: asJSON(func() reflect.Type {
+					type L []int64
+					return reflect.TypeFor[L]()
+				}())}, `type L: type changed from "(string | null)[]" to "(integer(int64) | null)[]"`},
+				{change{name: "field removed", old: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+						B string `json:"b"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "b" removed`},
+				{change{name: "field type changed", old: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						A int64 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "a" type changed from "string | null" to "integer(int64) | null"`},
+				{change{name: "explicit schema changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer"}`),
+					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "minimum": 0}`)},
+					`type testStoredTimeRow: field "at" type changed from "integer" to {"minimum":0,"type":"integer"}`},
+				{change{name: "custom codec pointer becomes a value", old: withTime(asJSON(func() reflect.Type {
+					type T struct {
+						At *testStoredTime `json:"at"`
+					}
+					return reflect.TypeFor[T]()
+				}()), `{"type": "integer"}`), cur: withTime(asJSON(func() reflect.Type {
+					type T struct {
+						At testStoredTime `json:"at"`
+					}
+					return reflect.TypeFor[T]()
+				}()), `{"type": "integer"}`)}, `type T: field "at" no longer accepts null`},
+				{change{name: "sized integer narrowed", old: asJSON(func() reflect.Type {
+					type T struct {
+						A uint32 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						A uint16 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "a" type changed from {"maximum":4294967295,"minimum":0,"type":"integer"} | null to {"maximum":65535,"minimum":0,"type":"integer"} | null`},
+				{change{name: "map key type changed", old: asJSON(func() reflect.Type {
+					type T struct {
+						M map[string]int64 `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int64]int64 `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "m" type changed from "Record<string, integer(int64) | null> | null" to {"additionalProperties":{"anyOf":[{"format":"int64","type":"integer"},{"type":"null"}]},"propertyNames":{"format":"int64","pattern":"^-?[0-9]+$","type":"string"},"type":"object"} | null`},
+				{change{name: "map key size changed", old: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int64]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int8]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "m" type changed from {"additionalProperties":{"anyOf":[{"type":"string"},{"type":"null"}]},"propertyNames":{"format":"int64","pattern":"^-?[0-9]+$","type":"string"},"type":"object"} | null to {"additionalProperties":{"anyOf":[{"type":"string"},{"type":"null"}]},"propertyNames":{"format":"int8","pattern":"^-?[0-9]+$","type":"string"},"type":"object"} | null`},
+				{change{name: "map key enum value removed", old: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						M map[E]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						M map[E]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}()), oldSource: enumAB, curSource: enumA}, `type E: value "b" removed`},
+				{change{name: "TOML tag renames a field", old: asTOML(func() reflect.Type {
+					type T struct {
+						A string `toml:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asTOML(func() reflect.Type {
+					type T struct {
+						A string `toml:"b"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "a" removed`},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					path, err := regenerate(t, &tc.change)
+					want := "breaking changes to " + path + " released in v1.0.0; ship them as a new storage version:\n" + tc.want
+					if err == nil || err.Error() != want {
+						t.Fatalf("Generate: %v; want %s", err, want)
+					}
+				})
+			}
+			t.Run("unsupported released dialect", func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				path := schemaPath(t, dir, "package v1\n")
+				if err := os.WriteFile(path, []byte(`{"$schema": "http://json-schema.org/draft-07/schema#"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				runGit(t, dir, "init", "-q")
+				runGit(t, dir, "add", "-A")
+				runGit(t, dir, "commit", "-q", "-m", "release")
+				runGit(t, dir, "tag", "v1.0.0")
+				s := NewStorageSchema(path, asJSON(reflect.TypeFor[testStoredItem]()))
+				const want = `v1.0.0:schema.json: unsupported JSON Schema dialect "http://json-schema.org/draft-07/schema#"; want https://json-schema.org/draft/2020-12/schema`
+				if err := s.Generate(); err == nil || err.Error() != want {
+					t.Fatalf("Generate: %v; want %s", err, want)
+				}
+			})
+			t.Run("no tag", func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				runGit(t, dir, "init", "-q")
+				runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
+				s := NewStorageSchema(schemaPath(t, dir, "package v1\n"), asJSON(reflect.TypeFor[testStoredItem]()))
+				const want = "compare with the previous release tag: git describe --tags --abbrev=0 HEAD: exit status 128: fatal: No names found, cannot describe anything.; fetch tags with git fetch --tags"
+				if err := s.Generate(); err == nil || err.Error() != want {
+					t.Fatalf("Generate: %v; want %s", err, want)
+				}
+			})
+			t.Run("shallow clone", func(t *testing.T) {
+				t.Parallel()
+				path := release(t, asJSON(reflect.TypeFor[testStoredItem]()), "package v1\n")
+				clone := filepath.Join(t.TempDir(), "clone")
+				runGit(t, t.TempDir(), "clone", "-q", "--depth", "1", "file://"+filepath.Dir(filepath.Dir(filepath.Dir(path))), clone)
+				s := NewStorageSchema(filepath.Join(clone, "data", "v1", "schema.json"), asJSON(reflect.TypeFor[testStoredItem]()))
+				const want = "generate for verification: compare with the previous release tag: the clone is shallow; fetch the full history and tags (git fetch --unshallow --tags, or actions/checkout fetch-depth: 0)"
+				if err := s.Verify(); err == nil || err.Error() != want {
+					t.Fatalf("Verify: %v; want %s", err, want)
+				}
+			})
+		})
+	})
+}
+
+type testStoredTimeRow struct {
+	At testStoredTime `json:"at"`
+}
+
+type testStoredItemBytes struct {
+	Data []byte `toml:"data"`
+}
+
+// writeStorageSource writes the Go source of the data package holding path.
+func writeStorageSource(t *testing.T, path, source string) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "types.go"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// generatePath generates the schema of spec at path and returns path.
+func generatePath(t *testing.T, path string, spec apispec.Storage) string {
+	s := NewStorageSchema(path, spec)
+	if err := s.Generate(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// generateStorage generates the schema of spec at path, compares it with the
+// test's golden, and returns it decoded.
+func generateStorage(t *testing.T, path string, spec apispec.Storage) any {
+	generatePath(t, path, spec)
+	data, err := os.ReadFile(path) //nolint:gosec // The path is in the test's temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertGolden(t, "schema.json", string(data))
+	schema, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema
+}
+
+// validateStored validates value against definition name of schema with an
+// independent implementation, rejecting properties that the schema omits.
+func validateStored(t *testing.T, schema any, name string, value any) {
+	var closeObjects func(any)
+	closeObjects = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if _, ok := v["properties"]; ok {
+				if _, ok := v["additionalProperties"]; !ok {
+					v["additionalProperties"] = false
+				}
+			}
+			for _, c := range v {
+				closeObjects(c)
+			}
+		case []any:
+			for _, c := range v {
+				closeObjects(c)
+			}
+		}
+	}
+	closeObjects(schema)
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("schema.json", schema); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Compile("schema.json#/$defs/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate(value); err != nil {
+		t.Fatal(err)
+	}
+}

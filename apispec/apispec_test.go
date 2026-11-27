@@ -1,4 +1,4 @@
-// Tests for standalone API specification validation.
+// Tests for API and storage specification validation.
 
 package apispec
 
@@ -156,6 +156,47 @@ func TestRoute(t *testing.T) {
 					route := Route{Name: "get", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testResponse]()}
 					tc.change(&route)
 					if err := route.Validate(); err == nil || err.Error() != tc.want {
+						t.Fatalf("Validate() = %v; want %q", err, tc.want)
+					}
+				})
+			}
+		})
+	})
+}
+
+func TestStorage(t *testing.T) {
+	t.Parallel()
+	t.Run("Validate", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			// Storage ignores the SDK fields of a shared entry.
+			s := Storage{Format: TOML, Types: []reflect.Type{reflect.TypeFor[testResponse]()}, SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testCustom](), TSType: "string", JSONSchema: `{"type": "string"}`}}}
+			if err := s.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name   string
+				change func(*Storage)
+				want   string
+			}{
+				{"unsupported format", func(s *Storage) { s.Format = "YAML" }, `unsupported format "YAML"; want JSON or TOML`},
+				{"nil special type", func(s *Storage) { s.SpecialTypes = []SpecialType{{}} }, "SpecialTypes[0]: type must not be nil"},
+				{"duplicate special type", func(s *Storage) { s.SpecialTypes = append(s.SpecialTypes, s.SpecialTypes[0]) }, "SpecialTypes[1]: duplicate type apispec.testCustom"},
+				{"special type without schema", func(s *Storage) { s.SpecialTypes[0].JSONSchema = "" }, "SpecialTypes[0]: JSONSchema of apispec.testCustom must be a JSON object"},
+				{"no types", func(s *Storage) { s.Types = nil }, "at least one storage type is required"},
+				{"unnamed type", func(s *Storage) { s.Types = []reflect.Type{reflect.TypeFor[[]string]()} }, "types[0]: storage type []string must be named"},
+				{"duplicate type", func(s *Storage) { s.Types = append(s.Types, s.Types[0]) }, "types[1]: duplicate type apispec.testResponse"},
+				{"special root", func(s *Storage) { s.Types = []reflect.Type{reflect.TypeFor[testCustom]()} }, "types[0]: apispec.testCustom has a SpecialTypes entry; list the types that hold it"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					s := Storage{Format: JSON, Types: []reflect.Type{reflect.TypeFor[testResponse]()}, SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testCustom](), JSONSchema: `{"type": "string"}`}}}
+					tc.change(&s)
+					if err := s.Validate(); err == nil || err.Error() != tc.want {
 						t.Fatalf("Validate() = %v; want %q", err, tc.want)
 					}
 				})

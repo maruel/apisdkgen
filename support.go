@@ -44,13 +44,10 @@ func kotlinStringLiteral(value string) string {
 }
 
 // loadDocsInDir parses Go source files in dir and extracts documentation
-// comments, source file tracking, and alias type definitions, then attaches the
-// immutable configuration and merges its configured error-code alias.
-func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C]) (*docRegistry[C], error) {
-	types, err := walkSDKTypes(cfg, sdkSeedTypes(cfg))
-	if err != nil {
-		return nil, err
-	}
+// comments, source file tracking, and the string enums among types, then
+// attaches the immutable configuration and merges its configured error-code
+// alias.
+func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C], types []reflect.Type) (*docRegistry[C], error) {
 	needed := map[string]struct{}{}
 	for _, t := range types {
 		if t.Kind() == reflect.String {

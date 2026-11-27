@@ -14,16 +14,13 @@ import (
 
 func TestLoadDocsInDir(t *testing.T) {
 	t.Parallel()
-	cfg := apispec.Config[string]{
-		SDKPackagePaths: map[string]struct{}{reflect.TypeFor[State]().PkgPath(): {}},
-		ExtraSeeds:      []reflect.Type{reflect.TypeFor[State]()},
-	}
+	cfg := apispec.Config[string]{}
 	load := func(t *testing.T, source string) (*docRegistry[string], error) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "types.go"), []byte("package fixture\n"+source+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return loadDocsInDir(dir, &cfg)
+		return loadDocsInDir(dir, &cfg, []reflect.Type{reflect.TypeFor[State]()})
 	}
 	const state = "type State string\n"
 	t.Run("valid", func(t *testing.T) {

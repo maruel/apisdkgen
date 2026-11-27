@@ -1,4 +1,4 @@
-// OpenAPI document comparison with the release in the previous Git tag.
+// API and storage schema comparison with the release in the previous Git tag.
 
 package apisdkgen
 
@@ -21,11 +21,18 @@ import (
 	"strings"
 )
 
-// maxBaselineSize bounds a released OpenAPI document read from Git.
+// maxBaselineSize bounds a released document read from Git.
 const maxBaselineSize = 64 << 20
 
 // schemaRefPrefix starts each reference to a component schema.
 const schemaRefPrefix = "#/components/schemas/"
+
+// defsRefPrefix starts each reference to a storage schema definition.
+const defsRefPrefix = "#/$defs/"
+
+// jsonSchemaDialect identifies JSON Schema 2020-12, the dialect of storage
+// schemas.
+const jsonSchemaDialect = "https://json-schema.org/draft/2020-12/schema"
 
 // apiSurface is the wire surface of one OpenAPI 3.2 document, normalized so that
 // only what clients send and receive compares.
@@ -76,6 +83,28 @@ func parseSurface(data []byte) (*apiSurface, error) {
 		default:
 			t.direction = directionBoth
 		}
+		s.types[name] = t
+	}
+	return s, nil
+}
+
+// parseStorageSurface reads a storage schema: a JSON Schema 2020-12 document
+// whose $defs hold one definition per type. Storage has no request or
+// response split: the reader of a released file must accept what its writer
+// produced, so every definition follows the request rules. The emitter admits
+// null exactly where the reader accepts it, so the null rules apply as is.
+func parseStorageSurface(data []byte) (*apiSurface, error) {
+	doc := &jsonSchemaDocument[any]{}
+	if err := json.Unmarshal(data, doc); err != nil {
+		return nil, err
+	}
+	if doc.Schema != jsonSchemaDialect {
+		return nil, fmt.Errorf("unsupported JSON Schema dialect %q; want %s", doc.Schema, jsonSchemaDialect)
+	}
+	s := &apiSurface{types: make(map[string]*typeShape, len(doc.Defs))}
+	for name, raw := range doc.Defs {
+		t := newTypeShape(raw)
+		t.direction = directionRequest
 		s.types[name] = t
 	}
 	return s, nil
@@ -313,7 +342,7 @@ func quoteLabel(l string) string {
 }
 
 // schemaAnnotations never change which values a schema accepts.
-var schemaAnnotations = []string{"$comment", "deprecated", "description", "example", "examples", "externalDocs", "title"}
+var schemaAnnotations = []string{"$comment", "default", "deprecated", "description", "example", "examples", "externalDocs", "title"}
 
 // normalizeSchema returns the canonical form of the JSON Schema s without null,
 // and whether s admits null. It drops annotations and extensions, unwraps an
@@ -481,6 +510,9 @@ func schemaLabel(s any) string {
 		return "any"
 	case slices.Equal(keys, []string{"$ref"}):
 		ref, _ := m["$ref"].(string)
+		if name, ok := strings.CutPrefix(ref, defsRefPrefix); ok {
+			return name
+		}
 		return strings.TrimPrefix(ref, schemaRefPrefix)
 	case slices.Equal(keys, []string{"type"}) && typ != "":
 		return typ
@@ -812,9 +844,9 @@ func findBaseline(dir string) (*releaseBaseline, error) {
 	return b, nil
 }
 
-// surface returns the surface of the OpenAPI document released at path, or an
-// error wrapping fs.ErrNotExist when the tag lacks it.
-func (b *releaseBaseline) surface(path string) (*apiSurface, error) {
+// surface parses the document released at path, or returns an error wrapping
+// fs.ErrNotExist when the tag lacks it.
+func (b *releaseBaseline) surface(path string, parse func([]byte) (*apiSurface, error)) (*apiSurface, error) {
 	rel, err := filepath.Rel(b.dir, path)
 	if err != nil {
 		return nil, err
@@ -839,7 +871,7 @@ func (b *releaseBaseline) surface(path string) (*apiSurface, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := parseSurface(data)
+	s, err := parse(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s:%s: %w", b.tag, rel, err)
 	}
