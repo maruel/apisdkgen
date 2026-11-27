@@ -58,6 +58,12 @@ extension URLSession {
         let emptyList = try await client.rootList(req: [])
         let emptyMap = try await client.rootMap(req: [:])
         precondition(emptyList?.isEmpty == true && emptyMap?.isEmpty == true)
+        do {
+            _ = try await client.rateLimited()
+            preconditionFailure("rate limit was not rejected")
+        } catch let error as ApiError {
+            precondition(error.statusCode == 429 && error.code == "UNKNOWN" && error.message == "rate limit exceeded\n" && error.retryAfter == "7")
+        }
         for stream in [client.events(query: query), client.eventsReconnecting(query: query), client.namedEvents(query: query), client.namedEventsReconnecting(query: query)] {
             var iterator = stream.makeAsyncIterator()
             let event = try await iterator.next()

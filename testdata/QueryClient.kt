@@ -24,6 +24,12 @@ fun main(args: Array<String>) = runBlocking {
         val mappedBytes = client.rootBytesMap(mapOf("x" to byteArrayOf(0,1,-1), "empty" to null))
         check(mappedBytes?.get("x")?.contentEquals(byteArrayOf(0,1,-1)) == true && mappedBytes.containsKey("empty") && mappedBytes["empty"] == null)
         check(client.rootList(emptyList()) == emptyList<Int>() && client.rootMap(emptyMap()) == emptyMap<String, Int>())
+        try {
+            client.rateLimited()
+            error("rate limit was not rejected")
+        } catch (e: ApiException) {
+            check(e.statusCode == 429 && e.code == "UNKNOWN" && e.message == "rate limit exceeded\n" && e.retryAfter == "7")
+        }
         check(client.events(query).first().kind == "listed")
         check(client.eventsReconnecting(query).first().kind == "listed")
         check(client.namedEvents(query).first().kind == "listed")

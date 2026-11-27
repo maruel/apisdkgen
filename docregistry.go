@@ -79,6 +79,10 @@ func (d *docRegistry[C]) tsErrorCodeType() string {
 	return "string"
 }
 
+func (d *docRegistry[C]) tsUnknownErrorCode(value string) string {
+	return fmt.Sprintf("%q", value)
+}
+
 func (d *docRegistry[C]) kotlinErrorCodeType() string {
 	if name := d.errorCodeTypeName(); name != "" {
 		return name
@@ -1720,11 +1724,21 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
     if (body !== undefined) init.body = JSON.stringify(body);
     const res = await fetchFn(path, init);
     if (!res.ok) {
+      // A body that is not the error model, such as a proxy's plain-text 429, keeps its status.
+      const retryAfter = res.headers.get("Retry-After");
+      const text = await res.text();
+      let e: APIError;
+      try {
 `)
-		fmt.Fprintf(&b, "      const err = (await res.json()) as %s;\n", errorModel.TypeName)
-		fmt.Fprintf(&b, "      const e = new APIError(res.status, %s, %s, res.headers.get(\"Retry-After\"));\n", errorModel.TSCodeExpr, errorModel.TSDetailsExpr)
-		fmt.Fprintf(&b, "      e.message = %s;\n", errorModel.TSMessageExpr)
-		b.WriteString(`      throw e;
+		fmt.Fprintf(&b, "        const err = JSON.parse(text) as %s;\n", errorModel.TypeName)
+		fmt.Fprintf(&b, "        e = new APIError(res.status, %s, %s, retryAfter);\n", errorModel.TSCodeExpr, errorModel.TSDetailsExpr)
+		fmt.Fprintf(&b, "        e.message = %s;\n", errorModel.TSMessageExpr)
+		b.WriteString(`      } catch {
+`)
+		fmt.Fprintf(&b, "        e = new APIError(res.status, %s, undefined, retryAfter);\n", d.tsUnknownErrorCode("UNKNOWN"))
+		b.WriteString(`        e.message = text;
+      }
+      throw e;
     }
     return res.json() as Promise<T>;
   };

@@ -393,6 +393,26 @@
         }
       }
     },
+    "/rate-limited": {
+      "get": {
+        "operationId": "rateLimited",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testSDKEvent"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/error"
+          }
+        }
+      }
+    },
     "/reuse": {
       "post": {
         "operationId": "reuse",

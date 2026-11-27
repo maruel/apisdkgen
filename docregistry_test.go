@@ -1650,6 +1650,7 @@ if (false) client.rawEvents("", handlers);
 						{Name: "rootNestedBytes", Method: "POST", Path: "/root-nested", Req: reflect.TypeFor[testRootNestedBytes](), Resp: reflect.TypeFor[testRootNestedBytes]()},
 						{Name: "rootBytesMap", Method: "POST", Path: "/root-bytes-map", Req: reflect.TypeFor[testRootBytesMap](), Resp: reflect.TypeFor[testRootBytesMap]()},
 						{Name: "rootArray", Method: "GET", Path: "/root-array", Resp: reflect.TypeFor[testSDKEvent](), IsArray: true},
+						{Name: "rateLimited", Method: "GET", Path: "/rate-limited", Resp: reflect.TypeFor[testSDKEvent]()},
 						{Name: "events", Path: "/events", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true},
 						{Name: "namedEvents", Path: "/events/named", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "ready", Handler: "onReady"}}},
 					},
@@ -1687,6 +1688,12 @@ if (false) client.rawEvents("", handlers);
 					assertOpenAPIGolden(t, "API.openapi.json", string(openAPI))
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/rate-limited" {
+						// A plain-text body, not the error model, as a proxy or rate limiter sends.
+						w.Header().Set("Retry-After", "7")
+						http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+						return
+					}
 					if strings.HasPrefix(r.URL.Path, "/root-") {
 						if r.URL.Path == "/root-bytes-headers" {
 							if r.Header.Get("X-Test") != "expected" {

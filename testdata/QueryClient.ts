@@ -1,5 +1,5 @@
 // Exercises typed URL queries independently of JSON bodies and SSE URLs.
-import { createApiClient } from "./api.gen";
+import { APIError, createApiClient } from "./api.gen";
 
 declare const process: { argv: string[] };
 const base = process.argv[2];
@@ -23,6 +23,12 @@ async function main() {
   if (await client.rootBytes("AAH/") !== "AAH/" || JSON.stringify(await client.rootNestedBytes(["AAH/", null])) !== '["AAH/",null]') throw new Error("base64 root");
   if (JSON.stringify(await client.rootBytesMap({x:"AAH/", empty:null})) !== '{"empty":null,"x":"AAH/"}') throw new Error("base64 map root");
   if ((await client.rootList([]))?.length !== 0 || Object.keys((await client.rootMap({})) ?? {x:1}).length !== 0) throw new Error("empty root");
+  try {
+    await client.rateLimited();
+    throw new Error("rate limit was not rejected");
+  } catch (error) {
+    if (!(error instanceof APIError) || error.status !== 429 || error.code !== "UNKNOWN" || error.message !== "rate limit exceeded\n" || error.retryAfter !== "7") throw error;
+  }
   client.events(query, {onMessage() {}, onError(error) { throw error; }});
   client.namedEvents(query, {onMessage() {}, onError(error) { throw error; }});
   for (const url of urls) {

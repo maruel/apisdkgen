@@ -71,6 +71,12 @@ Type notation: `JSONValue` means any valid JSON value.
 |--------|------|-------------|---------|----------|
 | GET | `/root-array` |  |  | `testSDKEvent[] \| null` |
 
+## Rate-limited
+
+| Method | Path | Description | Request | Response |
+|--------|------|-------------|---------|----------|
+| GET | `/rate-limited` |  |  | `testSDKEvent` |
+
 ## Events
 
 | Method | Path | Description | Request | Response |
