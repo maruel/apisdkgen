@@ -589,7 +589,7 @@ func TestAPI(t *testing.T) {
 		}
 		slices.Sort(names)
 		want := []string{
-			"API.v1.md", "API.v2.md",
+			"API.v1.md", "API.v1.openapi.json", "API.v2.md", "API.v2.openapi.json",
 			"kotlin/.gitignore", "kotlin/build.gradle.kts", "kotlin/settings.gradle.kts",
 			"kotlin/src/main/kotlin/fixture/v1/ApiClient.kt", "kotlin/src/main/kotlin/fixture/v1/Types.kt",
 			"kotlin/src/main/kotlin/fixture/v2/ApiClient.kt", "kotlin/src/main/kotlin/fixture/v2/Types.kt",
@@ -604,6 +604,9 @@ func TestAPI(t *testing.T) {
 		}
 		for _, path := range []string{"kotlin/build.gradle.kts", "kotlin/settings.gradle.kts", "swift/Package.swift", "ts/package.json", "ts/tsconfig.json"} {
 			assertGolden(t, filepath.Base(path), files[path])
+		}
+		for _, path := range []string{"API.v1.openapi.json", "API.v2.openapi.json"} {
+			assertOpenAPIGolden(t, path, files[path])
 		}
 		if files["API.v1.md"] == files["API.v2.md"] {
 			t.Fatal("versions share documentation")

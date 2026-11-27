@@ -76,7 +76,7 @@ Type notation: `JSONValue` means any valid JSON value.
 | Method | Path | Description | Request | Response |
 |--------|------|-------------|---------|----------|
 |  | `/events` |  | Query: `testQueryInputQuery` | `testSDKEvent` SSE |
-|  | `/events` |  | Query: `testQueryInputQuery` | `testSDKEvent` SSE<br>Named events: `ready` |
+|  | `/events/named` |  | Query: `testQueryInputQuery` | `testSDKEvent` SSE<br>Named events: `ready` |
 
 ### testQueryInputQuery parameters
 

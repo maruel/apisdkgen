@@ -31,6 +31,7 @@ type outputPaths struct {
 	KotlinDir     string
 	SwiftDir      string
 	MarkdownFile  string
+	OpenAPIFile   string
 }
 
 // validate checks emitter requirements after Config.Validate succeeds.
@@ -210,7 +211,7 @@ type Version struct {
 // construction; Generate and Verify read that immutable specification each time.
 func NewVersion[C ~string](version, sourceDir string, config apispec.Config[C]) Version {
 	return Version{name: version, kotlinPackage: config.KotlinPackage, render: func(out outputPaths, sink *preparedOutput) error {
-		return generateVersion(sourceDir, out, config, sink)
+		return generateVersion(version, sourceDir, out, config, sink)
 	}}
 }
 
@@ -229,7 +230,8 @@ type API struct {
 // Name is an identifier such as VoiceGatewaySDK and names its Swift package.
 // All contents of outputDir are generated, including language package manifests.
 // Each API must have its own non-overlapping output directory. The output contains
-// API.<version>.md references and selected ts, kotlin, and swift packages.
+// API.<version>.md references, API.<version>.openapi.json OpenAPI 3.2 documents,
+// and selected ts, kotlin, and swift packages.
 func NewAPI(outputDir, name string, versions ...Version) API {
 	return API{outputDir: filepath.Clean(outputDir), name: name, versions: slices.Clone(versions)}
 }
@@ -370,7 +372,10 @@ func (api *API) prepare() (*preparedOutput, error) {
 	}
 	out := &preparedOutput{files: map[string]string{}}
 	for _, version := range versions {
-		paths := outputPaths{MarkdownFile: filepath.Join(api.outputDir, "API."+version.name+".md")}
+		paths := outputPaths{
+			MarkdownFile: filepath.Join(api.outputDir, "API."+version.name+".md"),
+			OpenAPIFile:  filepath.Join(api.outputDir, "API."+version.name+".openapi.json"),
+		}
 		if slices.Contains(langs, TypeScript) {
 			paths.TypeScriptDir = filepath.Join(api.outputDir, "ts", version.name)
 		}
@@ -517,7 +522,7 @@ func readOutput(path string, size int) ([]byte, error) {
 	return data, errors.Join(err, f.Close())
 }
 
-func generateVersion[C ~string](sourceDir string, output outputPaths, config apispec.Config[C], sink *preparedOutput) error {
+func generateVersion[C ~string](version, sourceDir string, output outputPaths, config apispec.Config[C], sink *preparedOutput) error {
 	if err := config.Validate(); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
@@ -576,6 +581,11 @@ func generateVersion[C ~string](sourceDir string, output outputPaths, config api
 	if output.MarkdownFile != "" {
 		if err := docs.generateMarkdownDoc(output.MarkdownFile, sink); err != nil {
 			return err
+		}
+	}
+	if output.OpenAPIFile != "" {
+		if err := generateOpenAPI(docs, output.OpenAPIFile, version, sink); err != nil {
+			return fmt.Errorf("OpenAPI document: %w", err)
 		}
 	}
 	return nil

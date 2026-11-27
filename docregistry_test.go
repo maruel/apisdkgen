@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/go-cmp/cmp"
 	"github.com/maruel/apisdkgen/apispec"
 	"github.com/maruel/apisdkgen/testdata/mcpschematest"
@@ -1142,6 +1143,13 @@ type É string
 			t.Fatal(err)
 		}
 
+		t.Run("API.v1.openapi.json", func(t *testing.T) {
+			data, err := fs.ReadFile(os.DirFS(root), "API.v1.openapi.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertOpenAPIGolden(t, "API.v1.openapi.json", string(data))
+		})
 		for _, file := range []struct{ dir, name string }{
 			{tsDir, "types.gen.ts"}, {tsDir, "api.gen.ts"},
 			{kotlinDir, "Types.kt"}, {kotlinDir, "ApiClient.kt"},
@@ -1496,7 +1504,7 @@ if (false) client.rawEvents("", handlers);
 				{Name: "reset", Handler: "onReset", Resp: reflect.TypeFor[testSSEReset]()},
 				{Name: "error", Handler: "onHistoryError", Resp: reflect.TypeFor[testSSEError]()},
 				{Name: "ready", Handler: "onReady"},
-			}}, {Name: "plainEvents", Path: "/events", Resp: eventType, IsSSE: true, QueryParams: []string{"cursor"}}, {Name: "getEvent", Method: "GET", Path: "/event", Resp: eventType}},
+			}}, {Name: "plainEvents", Path: "/events/plain", Resp: eventType, IsSSE: true, QueryParams: []string{"cursor"}}, {Name: "getEvent", Method: "GET", Path: "/event", Resp: eventType}},
 		}
 		api := NewAPI(dir, "FixtureSDK", NewVersion("v1", ".", cfg))
 		api.Languages = []Language{Kotlin}
@@ -1547,7 +1555,7 @@ if (false) client.rawEvents("", handlers);
 				{Name: "reset", Handler: "onReset", Resp: reflect.TypeFor[testSSEReset]()},
 				{Name: "error", Handler: "onHistoryError", Resp: reflect.TypeFor[testSSEError]()},
 				{Name: "ready", Handler: "onReady"},
-			}}, {Name: "plainEvents", Path: "/events", Resp: eventType, IsSSE: true, QueryParams: []string{"cursor"}}},
+			}}, {Name: "plainEvents", Path: "/events/plain", Resp: eventType, IsSSE: true, QueryParams: []string{"cursor"}}},
 		}
 		api := NewAPI(dir, "FixtureSDK", NewVersion("v1", ".", cfg))
 		api.Languages = []Language{Swift}
@@ -1628,7 +1636,7 @@ if (false) client.rawEvents("", handlers);
 					APIDocTitle:     "Typed query fixture",
 					ExtraSeeds:      []reflect.Type{reflect.TypeFor[testSSEError]()},
 					ErrorModel:      apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSMessageExpr: "err.message", TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"},
-					SpecialTypes:    []apispec.SpecialType{{Type: reflect.TypeFor[testQueryIDs](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}, {Type: reflect.TypeFor[testQueryScalar](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}},
+					SpecialTypes:    []apispec.SpecialType{{Type: reflect.TypeFor[testQueryIDs](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", JSONSchema: `{"type": "string", "pattern": "^[a-z]+(,[a-z]+)*$"}`}, {Type: reflect.TypeFor[testQueryScalar](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}},
 					Routes: []apispec.Route{
 						{Name: "list", Method: "GET", Path: "/items/{queryPath}", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent]()},
 						{Name: "update", Method: "POST", Path: "/items", Query: reflect.TypeFor[testQueryInput](), Req: reflect.TypeFor[testSDKEvent](), Resp: reflect.TypeFor[testSDKEvent](), HeadersArg: true},
@@ -1643,7 +1651,7 @@ if (false) client.rawEvents("", handlers);
 						{Name: "rootBytesMap", Method: "POST", Path: "/root-bytes-map", Req: reflect.TypeFor[testRootBytesMap](), Resp: reflect.TypeFor[testRootBytesMap]()},
 						{Name: "rootArray", Method: "GET", Path: "/root-array", Resp: reflect.TypeFor[testSDKEvent](), IsArray: true},
 						{Name: "events", Path: "/events", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true},
-						{Name: "namedEvents", Path: "/events", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "ready", Handler: "onReady"}}},
+						{Name: "namedEvents", Path: "/events/named", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "ready", Handler: "onReady"}}},
 					},
 				}
 				if lang == Kotlin {
@@ -1672,6 +1680,11 @@ if (false) client.rawEvents("", handlers);
 						t.Fatal(err)
 					}
 					assertGolden(t, "API.md", string(doc))
+					openAPI, err := fs.ReadFile(os.DirFS(dir), "API.v1.openapi.json")
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertOpenAPIGolden(t, "API.openapi.json", string(openAPI))
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasPrefix(r.URL.Path, "/root-") {
@@ -1760,7 +1773,7 @@ if (false) client.rawEvents("", handlers);
 					case r.ContentLength > 0:
 						t.Error("GET query sent a JSON body")
 					}
-					if r.URL.Path == "/events" {
+					if strings.HasPrefix(r.URL.Path, "/events") {
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = w.Write([]byte("data: {\"kind\":\"listed\"}\n\n"))
 					} else {
@@ -1822,6 +1835,28 @@ if (false) client.rawEvents("", handlers);
 }
 
 var updateGolden = flag.Bool("update", false, "update generated-output golden expectations")
+
+// assertOpenAPIGolden validates an OpenAPI document with an independent
+// implementation before comparing it with its golden expectation.
+func assertOpenAPIGolden(t *testing.T, name, got string) {
+	loader := openapi3.NewLoader()
+	doc, err := loader.LoadFromData([]byte(got))
+	if err != nil {
+		t.Fatalf("load %s: %v", name, err)
+	}
+	// OpenAPI 3.2 has no connect field, so CONNECT belongs in
+	// additionalOperations; kin-openapi models it as a fixed field instead.
+	for _, item := range doc.Paths.Map() {
+		if op := item.AdditionalOperations[http.MethodConnect]; op != nil {
+			item.Connect = op
+			delete(item.AdditionalOperations, http.MethodConnect)
+		}
+	}
+	if err := doc.Validate(t.Context()); err != nil {
+		t.Errorf("validate %s: %v", name, err)
+	}
+	assertGolden(t, name, got)
+}
 
 func assertGolden(t *testing.T, name, got string) {
 	path := filepath.Join("testdata", "golden", t.Name(), name+".golden")

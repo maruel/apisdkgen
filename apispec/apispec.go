@@ -14,6 +14,7 @@
 package apispec
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -69,7 +70,8 @@ type Config[C ~string] struct {
 // Validate checks specification metadata independently of the selected outputs.
 //
 // The generator additionally checks output-specific requirements, such as
-// KotlinPackage, generated-name conflicts, and query-field resolution.
+// KotlinPackage, generated-name conflicts, and query-field resolution, and the
+// OpenAPI path rules described on [Route].
 // Custom target-language expressions and DTO field mappings are checked during
 // generation or compilation, rather than by this method.
 func (c *Config[C]) Validate() error {
@@ -93,6 +95,12 @@ func (c *Config[C]) Validate() error {
 		}
 		if special.TSValidator != "" && (special.TSSource == "" || !isIdentifier(special.TSValidator) || special.TSValidate == "") {
 			return fmt.Errorf("SpecialTypes[%d]: TSValidator requires TypeScript source, a valid name, and TSValidate", i)
+		}
+		if special.JSONSchema != "" {
+			var schema map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(special.JSONSchema), &schema); err != nil || schema == nil {
+				return fmt.Errorf("SpecialTypes[%d]: JSONSchema must be a JSON object", i)
+			}
 		}
 		for j, dep := range special.Dependencies {
 			if dep == nil {
@@ -145,6 +153,12 @@ type ClientScope struct {
 // streams. When a type is used for both body and query, native clients get a
 // separate <Type>Query DTO, and TypeScript query fields may be absent without
 // weakening the body type.
+//
+// Every API version also yields an OpenAPI document, which holds one operation
+// per method and path. Within a Config, each method and path, ignoring
+// parameter names, has at most one route; an empty Method of an SSE route
+// counts as GET, and an empty Path as "/". Routes sharing a path, ignoring
+// parameter names, must spell its parameter names identically.
 type Route struct {
 	Name      string
 	Doc       string
@@ -169,7 +183,8 @@ type Route struct {
 }
 
 // Validate checks the route's metadata independently of any selected output.
-// Generated-name conflicts and DTO field mappings are checked by the generator.
+// Generated-name conflicts, DTO field mappings, and the OpenAPI path rules
+// described on [Route] are checked by the generator.
 func (r *Route) Validate() error {
 	if !isIdentifier(r.Name) {
 		return fmt.Errorf("invalid name %q", r.Name)
@@ -284,6 +299,10 @@ type SpecialType struct {
 	SwiftSource  string
 	// Dependencies are Go DTO types referenced by the supplied source.
 	Dependencies []reflect.Type
+	// JSONSchema is a JSON Schema 2020-12 object describing the wire value in
+	// the OpenAPI document. Without it, the schema is unconstrained and carries
+	// DocType as its description.
+	JSONSchema string
 	// TSValidator names an exported function in TSSource used by TSValidate.
 	TSValidator string
 	// KotlinSymbols and SwiftSymbols list every additional top-level declaration

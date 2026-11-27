@@ -1,0 +1,530 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "OpenAPI fixture",
+    "version": "v1",
+    "description": "Fixture <intro> & details."
+  },
+  "paths": {
+    "/": {
+      "post": {
+        "operationId": "call",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/testOpenAPIBase"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testOpenAPIItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    },
+    "/item": {
+      "get": {
+        "operationId": "getItem",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testOpenAPIItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    },
+    "/tunnel": {
+      "additionalOperations": {
+        "CONNECT": {
+          "operationId": "tunnel",
+          "responses": {
+            "200": {
+              "description": "Success.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/testOpenAPIItem"
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/error400"
+            },
+            "500": {
+              "$ref": "#/components/responses/error500"
+            }
+          }
+        }
+      }
+    },
+    "/workspaces/{ws}/events": {
+      "get": {
+        "operationId": "watch",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent event stream.",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "data": {
+                          "contentMediaType": "application/json",
+                          "contentSchema": {
+                            "$ref": "#/components/schemas/testOpenAPIItem"
+                          }
+                        },
+                        "event": {
+                          "const": "message"
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "data": {
+                          "contentMediaType": "application/json",
+                          "contentSchema": {
+                            "$ref": "#/components/schemas/testOpenAPIBase"
+                          }
+                        },
+                        "event": {
+                          "const": "base"
+                        }
+                      },
+                      "required": [
+                        "event"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "event": {
+                          "const": "ping"
+                        }
+                      },
+                      "required": [
+                        "event"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    },
+    "/workspaces/{ws}/item": {
+      "get": {
+        "operationId": "workspace.getItem",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testOpenAPIItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    },
+    "/workspaces/{ws}/items": {
+      "get": {
+        "operationId": "listItems",
+        "tags": [
+          "Items"
+        ],
+        "description": "listItems returns the workspace's items.",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "$ref": "#/components/schemas/testOpenAPIItem"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putItems",
+        "tags": [
+          "Items"
+        ],
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/testOpenAPIItems"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/testOpenAPIItems"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "testEmbeddedQueryRequest": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "limit"
+        ]
+      },
+      "testGeneratedErrorCode": {
+        "type": "string",
+        "enum": [
+          "UNKNOWN",
+          "BAD_REQUEST"
+        ]
+      },
+      "testGeneratedErrorDetails": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/testGeneratedErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "testGeneratedErrorResponse": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/testGeneratedErrorDetails"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "testOpenAPIBase": {
+        "type": "object",
+        "description": "testOpenAPIBase holds metadata promoted into each item.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ID identifies the item."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "testOpenAPIItem": {
+        "type": "object",
+        "description": "testOpenAPIItem is one stored item.",
+        "properties": {
+          "blob": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "children": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/testOpenAPIItems"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "clear": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "description": "ID identifies the item."
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "Free-form <metadata>."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Note is null until set."
+          },
+          "parent": {
+            "$ref": "#/components/schemas/testOpenAPIItem"
+          },
+          "ratio": {
+            "type": "number",
+            "format": "double"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/testOpenAPIState"
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated": {
+            "description": "RFC 3339 timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "count",
+          "ratio",
+          "tags",
+          "updated",
+          "note",
+          "children"
+        ]
+      },
+      "testOpenAPIItems": {
+        "type": "array",
+        "description": "testOpenAPIItems lists items.",
+        "items": {
+          "$ref": "#/components/schemas/testOpenAPIItem"
+        }
+      },
+      "testOpenAPIState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "done"
+        ],
+        "description": "testOpenAPIState reports an item's lifecycle.\n\n- `ready`: testOpenAPIStateReady means the item accepts changes."
+      }
+    },
+    "responses": {
+      "error400": {
+        "description": "Error codes: `BAD_REQUEST`.\n\nErrors carry a code.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/testGeneratedErrorResponse"
+            }
+          }
+        }
+      },
+      "error500": {
+        "description": "Error codes: `UNKNOWN`.\n\nErrors carry a code.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/testGeneratedErrorResponse"
+            }
+          }
+        }
+      }
+    }
+  }
+}

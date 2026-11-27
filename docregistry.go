@@ -2210,15 +2210,14 @@ func (d *docRegistry[C]) generateMarkdownDoc(path string, out *preparedOutput) e
 		}
 		fmt.Fprintf(&b, "\n### %sQuery parameters\n\n| Parameter | Type | Required |\n|-----------|------|----------|\n", r.Query.Name())
 		for _, f := range fields {
-			_, opts := parseJSONTag(f.field.Tag.Get("json"))
 			typ, err := goTypeToDocValue(d.cfg, f.field.Type, false)
 			if err != nil {
 				return err
 			}
 			typ = strings.TrimSuffix(typ, " | null")
-			required := "yes"
-			if f.field.Type.Kind() == reflect.Pointer || slices.Contains(opts, "omitempty") || slices.Contains(opts, "omitzero") {
-				required = ""
+			required := ""
+			if f.required() {
+				required = "yes"
 			}
 			fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", f.name, strings.ReplaceAll(typ, "|", "\\|"), required)
 		}

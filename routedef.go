@@ -605,6 +605,14 @@ type queryField struct {
 	name     string
 	jsonName string
 	field    reflect.StructField
+	owner    reflect.Type // Struct declaring field, for its documentation.
+}
+
+// required reports whether clients always send the parameter: pointers and
+// fields JSON may omit are optional.
+func (f *queryField) required() bool {
+	_, opts := parseJSONTag(f.field.Tag.Get("json"))
+	return f.field.Type.Kind() != reflect.Pointer && !slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero")
 }
 
 // routeQueryFields resolves query tags on the DTO's visible JSON fields.
@@ -657,7 +665,7 @@ func routeQueryFields[C ~string](d *docRegistry[C], r *apispec.Route) ([]queryFi
 		if jsonName == "" {
 			jsonName = f.field.Name
 		}
-		result = append(result, queryField{name, jsonName, f.field})
+		result = append(result, queryField{name, jsonName, f.field, f.owner})
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("query type %s has no query-tagged JSON fields", r.Query)

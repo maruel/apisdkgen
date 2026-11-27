@@ -23,6 +23,7 @@ func TestConfig(t *testing.T) {
 				{"root route without output configuration", Config[string]{Routes: []Route{{Name: "get", Method: "GET", Resp: reflect.TypeFor[testResponse]()}}}},
 				{"default SSE method and payloadless event", Config[string]{Routes: []Route{{Name: "events", Path: "/events", IsSSE: true, Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}}}}}},
 				{"output rules are deferred", Config[string]{KotlinPackage: "invalid..package", Routes: []Route{{Name: "events", IsSSE: true, Path: "/{onReady}", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}}}}}},
+				{"special type schema", Config[string]{SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `{"type": "string"}`}}}},
 				{"scoped method names are output dependent", Config[string]{ClientScopes: []ClientScope{{Name: "ws", PathPrefix: "/ws/{id}", Parameter: "id"}}, Routes: []Route{{Name: "get", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testResponse]()}, {Name: "get", Method: "GET", Path: "/ws/{id}", Resp: reflect.TypeFor[testResponse]()}}}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -42,6 +43,15 @@ func TestConfig(t *testing.T) {
 			}{
 				{"nil seed", func(c *Config[string]) { c.ExtraSeeds = []reflect.Type{nil} }, `ExtraSeeds[0]: type must not be nil`},
 				{"nil special type", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{}} }, `SpecialTypes[0]: type must not be nil`},
+				{"special type schema array", func(c *Config[string]) {
+					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `[]`}}
+				}, `SpecialTypes[0]: JSONSchema must be a JSON object`},
+				{"special type schema null", func(c *Config[string]) {
+					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `null`}}
+				}, `SpecialTypes[0]: JSONSchema must be a JSON object`},
+				{"special type schema trailing data", func(c *Config[string]) {
+					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `{} {}`}}
+				}, `SpecialTypes[0]: JSONSchema must be a JSON object`},
 				{"invalid scope", func(c *Config[string]) { c.ClientScopes = []ClientScope{{Name: "bad-name"}} }, `ClientScopes[0]: invalid name "bad-name"`},
 				{"missing scope parameter", func(c *Config[string]) {
 					c.ClientScopes = []ClientScope{{Name: "ws", PathPrefix: "/ws", Parameter: "id"}}

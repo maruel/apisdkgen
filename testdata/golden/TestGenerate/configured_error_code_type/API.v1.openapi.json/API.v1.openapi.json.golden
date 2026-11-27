@@ -1,0 +1,105 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "API",
+    "version": "v1"
+  },
+  "paths": {
+    "/event": {
+      "get": {
+        "operationId": "getEvent",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testSDKEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "testGeneratedErrorCode": {
+        "type": "string",
+        "enum": [
+          "BAD_REQUEST",
+          "UNKNOWN"
+        ]
+      },
+      "testGeneratedErrorDetails": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/testGeneratedErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "testGeneratedErrorResponse": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/testGeneratedErrorDetails"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "testSDKEvent": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      }
+    },
+    "responses": {
+      "error400": {
+        "description": "Error codes: `BAD_REQUEST`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/testGeneratedErrorResponse"
+            }
+          }
+        }
+      },
+      "error500": {
+        "description": "Error codes: `UNKNOWN`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/testGeneratedErrorResponse"
+            }
+          }
+        }
+      }
+    }
+  }
+}
