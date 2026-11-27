@@ -139,6 +139,7 @@ extension URLSession {
         let task = TransportTask()
         Transport.task = task
         return (AsyncBytes(content: Array(content.utf8), task: task, idle: mode == "idle", failAtEnd: mode == "read-failure", signalEOF: mode == "backoff"),
-                HTTPURLResponse(url: request.url!, statusCode: mode == "http-error" ? 503 : 200, httpVersion: nil, headerFields: nil)!)
+                HTTPURLResponse(url: request.url!, statusCode: mode == "http-error" ? 503 : 200, httpVersion: nil,
+                    headerFields: mode == "http-error" ? ["Retry-After": "7"] : nil)!)
     }
 }

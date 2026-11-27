@@ -203,6 +203,8 @@ class ApiException(
 	fmt.Fprintf(&b, "    val code: %s,\n", d.kotlinErrorCodeType())
 	b.WriteString(`    message: String,
     val details: Map<String, kotlinx.serialization.json.JsonElement>? = null,
+    // The response's raw Retry-After header: delay seconds or an HTTP date.
+    val retryAfter: String? = null,
 ) : Exception(message)
 
 class ApiClient(
@@ -262,10 +264,10 @@ class ApiClient(
                                 val failure = try {
 `)
 	fmt.Fprintf(&b, "                                    val err = json.decodeFromString<%s>(responseBody)\n", errorModel.TypeName)
-	fmt.Fprintf(&b, "                                    ApiException(resp.code, %s, %s, %s)\n", errorModel.KTCodeExpr, errorModel.KTMessageExpr, errorModel.KTDetailsExpr)
+	fmt.Fprintf(&b, "                                    ApiException(resp.code, %s, %s, %s, resp.header(\"Retry-After\"))\n", errorModel.KTCodeExpr, errorModel.KTMessageExpr, errorModel.KTDetailsExpr)
 	b.WriteString(`                                } catch (_: Exception) {
 `)
-	fmt.Fprintf(&b, "                                    ApiException(resp.code, %s, responseBody)\n", d.kotlinUnknownErrorCode("UNKNOWN"))
+	fmt.Fprintf(&b, "                                    ApiException(resp.code, %s, responseBody, retryAfter = resp.header(\"Retry-After\"))\n", d.kotlinUnknownErrorCode("UNKNOWN"))
 	b.WriteString(`                                }
                                 throw failure
                             }
@@ -347,7 +349,7 @@ class ApiClient(
                 val failure = if (t is java.io.IOException && (response == null || response.isSuccessful)) {
                     SSETransportFailure(t)
                 } else {
-                    t ?: java.io.IOException("SSE connection failed: HTTP ${response?.code ?: "unknown"}")
+                    t ?: response?.let { sseHTTPFailure(it) } ?: java.io.IOException("SSE connection failed")
                 }
                 close(failure)
             }
@@ -359,6 +361,14 @@ class ApiClient(
     }
 
     private class SSETransportFailure(cause: java.io.IOException) : java.io.IOException(cause)
+
+    private fun sseHTTPFailure(response: Response) = ApiException(
+        response.code,
+`)
+	fmt.Fprintf(&b, "        %s,\n", d.kotlinUnknownErrorCode("HTTP_ERROR"))
+	b.WriteString(`        "SSE connection failed: HTTP ${response.code}",
+        retryAfter = response.header("Retry-After"),
+    )
 
     private inline fun <T> sseIO(read: () -> T): T = try {
         read()
@@ -433,7 +443,7 @@ class ApiClient(
         val reader = launch(Dispatchers.IO) {
             try {
                 sseIO { call.execute() }.use { response ->
-                    if (!response.isSuccessful) throw java.io.IOException("SSE connection failed: HTTP ${response.code}")
+                    if (!response.isSuccessful) throw sseHTTPFailure(response)
                     val source = response.body?.source() ?: throw java.io.IOException("Missing SSE body")
                     val parser = SSEFrameParser(maxSSEEventBytes)
                     while (!sseIO { source.exhausted() }) {
@@ -779,6 +789,8 @@ public struct ApiError: Error {
 	fmt.Fprintf(&b, "    public let code: %s\n", d.swiftErrorCodeType())
 	b.WriteString(`    public let message: String
     public let details: [String: JSONValue]?
+    /// The response's raw Retry-After header: delay seconds or an HTTP date.
+    public let retryAfter: String?
 }
 
 public final class ApiClient {
@@ -819,11 +831,12 @@ public final class ApiClient {
         guard (200..<300).contains(httpResponse.statusCode) else {
 `)
 	fmt.Fprintf(&b, "            if let errResp = try? decoder.decode(%s.self, from: data) {\n", errorModel.TypeName)
-	fmt.Fprintf(&b, "                throw ApiError(statusCode: httpResponse.statusCode, code: %s,\n                               message: %s, details: %s)\n", errorModel.SwiftCodeExpr, errorModel.SwiftMessageExpr, errorModel.SwiftDetailsExpr)
+	fmt.Fprintf(&b, "                throw ApiError(statusCode: httpResponse.statusCode, code: %s,\n                               message: %s, details: %s,\n                               retryAfter: httpResponse.value(forHTTPHeaderField: \"Retry-After\"))\n", errorModel.SwiftCodeExpr, errorModel.SwiftMessageExpr, errorModel.SwiftDetailsExpr)
 	b.WriteString(`            }
 `)
 	fmt.Fprintf(&b, "            throw ApiError(statusCode: httpResponse.statusCode, code: %s,\n", d.swiftUnknownErrorCode("UNKNOWN"))
-	b.WriteString(`                           message: String(data: data, encoding: .utf8) ?? "", details: nil)
+	b.WriteString(`                           message: String(data: data, encoding: .utf8) ?? "", details: nil,
+                           retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"))
         }
         return try decoder.decode(T.self, from: data)
     }
@@ -876,7 +889,8 @@ public final class ApiClient {
                 throw ApiError(
 `)
 	fmt.Fprintf(&b, "                    statusCode: httpResponse.statusCode, code: %s,\n", d.swiftUnknownErrorCode("HTTP_ERROR"))
-	b.WriteString(`                    message: "SSE connection failed with status \(httpResponse.statusCode)", details: nil)
+	b.WriteString(`                    message: "SSE connection failed with status \(httpResponse.statusCode)", details: nil,
+                    retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"))
             }
             return bytes
         }, onEventID: nil, maxSSEEventBytes: nil, decode: { _, data in
@@ -1686,6 +1700,8 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 `)
 	fmt.Fprintf(&b, "    public code: %s,\n", d.tsErrorCodeType())
 	b.WriteString(`    public details?: Record<string, unknown>,
+    /** The response's raw Retry-After header: delay seconds or an HTTP date. */
+    public retryAfter: string | null = null,
   ) {
     super(code);
   }
@@ -1706,7 +1722,7 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
     if (!res.ok) {
 `)
 		fmt.Fprintf(&b, "      const err = (await res.json()) as %s;\n", errorModel.TypeName)
-		fmt.Fprintf(&b, "      const e = new APIError(res.status, %s, %s);\n", errorModel.TSCodeExpr, errorModel.TSDetailsExpr)
+		fmt.Fprintf(&b, "      const e = new APIError(res.status, %s, %s, res.headers.get(\"Retry-After\"));\n", errorModel.TSCodeExpr, errorModel.TSDetailsExpr)
 		fmt.Fprintf(&b, "      e.message = %s;\n", errorModel.TSMessageExpr)
 		b.WriteString(`      throw e;
     }

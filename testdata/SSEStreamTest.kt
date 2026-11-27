@@ -47,6 +47,7 @@ fun main() = runBlocking {
         val mode = exchange.requestURI.rawQuery.orEmpty()
         val attempt = modeRequests.computeIfAbsent(mode) { AtomicInteger() }.incrementAndGet()
         if (mode.startsWith("cursor=http-error")) {
+            exchange.responseHeaders.add("Retry-After", "7")
             exchange.sendResponseHeaders(503, -1)
             exchange.close()
             return@createContext
@@ -175,7 +176,9 @@ fun main() = runBlocking {
                     (if (named) client.eventsReconnecting(rejected) else client.plainEventsReconnecting(rejected)).toList()
                 }
                 error("HTTP rejection was swallowed")
-            } catch (e: java.io.IOException) { check(e.message == "SSE connection failed: HTTP 503") }
+            } catch (e: ApiException) {
+                check(e.statusCode == 503 && e.message == "SSE connection failed: HTTP 503" && e.retryAfter == "7")
+            }
             check(modeRequests["cursor=$rejected"]?.get() == 1) { "HTTP rejection was retried" }
         }
         val order = mutableListOf<String>()

@@ -34,7 +34,7 @@ import Foundation
             let before = Transport.requests.count
             var rejected = (named ? client.eventsReconnecting(cursor: "http-error") : client.plainEventsReconnecting(cursor: "http-error")).makeAsyncIterator()
             do { _ = try await rejected.next(); preconditionFailure("HTTP rejection was swallowed") }
-            catch let error as ApiError { precondition(!named && error.statusCode == 503) }
+            catch let error as ApiError { precondition(!named && error.statusCode == 503 && error.retryAfter == "7") }
             catch let error as URLError { precondition(named && error.code == .badServerResponse) }
             precondition(Transport.requests.count == before + 1, "HTTP rejection must be terminal")
         }
