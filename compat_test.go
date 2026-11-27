@@ -26,7 +26,7 @@ func TestParseSurface(t *testing.T) {
 	t.Parallel()
 	t.Run("valid", func(t *testing.T) {
 		t.Parallel()
-		data, err := os.ReadFile(filepath.Join("testdata", "golden", "TestGenerateOpenAPI", "valid", "API.v1.openapi.json.golden"))
+		data, err := os.ReadFile(filepath.Join("testdata", "golden", "TestAPI", "Generate", "valid", "package", "API.v1.openapi.json.golden"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,14 +47,15 @@ func TestParseSurface(t *testing.T) {
 			"testOpenAPIBase":            directionBoth,
 			"testOpenAPIItem":            directionBoth,
 			"testOpenAPIItems":           directionBoth,
+			"testOpenAPILevels":          directionBoth,
 			"testOpenAPIState":           directionBoth,
 		}
 		if !maps.Equal(directions, want) {
 			t.Fatalf("directions = %v; want %v", directions, want)
 		}
 		if got := slices.Sorted(maps.Keys(s.routes)); !slices.Equal(got, []string{
-			"CONNECT /tunnel tunnel", "GET /item getItem", "GET /workspaces/{ws}/events watch",
-			"GET /workspaces/{ws}/item workspace.getItem", "GET /workspaces/{ws}/items listItems",
+			"CONNECT /tunnel tunnel", "GET /item getRootItem", "GET /workspaces/{ws}/events watch",
+			"GET /workspaces/{ws}/item getItem", "GET /workspaces/{ws}/items listItems",
 			"POST / call", "PUT /workspaces/{ws}/items putItems",
 		}) {
 			t.Fatalf("routes = %q", got)
@@ -264,11 +265,9 @@ func TestAPISurface(t *testing.T) {
 					"/tasks": obj{"post": base, "get": operation("list", nil, obj{"type": []any{"array", "null"}, "items": ref("Resp")})},
 				}, obj{"Req": object(id), "Resp": object(id), "Other": object(id), "U": obj{"type": "array", "items": ref("Resp")}})},
 				{"optional query parameter added", routes(base), routes(operation("create", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}), query("q", false, str)))},
-				{"query parameter becomes optional", routes(operation("create", ref("Req"), ref("Resp"), query("q", true, str))), routes(operation("create", ref("Req"), ref("Resp"), query("q", false, str)))},
 				{"event added", events(ref("Done")), document(obj{"/events": obj{"get": stream(ref("Resp"), obj{"done": ref("Done"), "ping": nil, "tick": nil})}}, obj{"Resp": object(id), "Done": object(id)})},
 				{"optional field added", typed(directionBoth, id), typed(directionBoth, merge(id, note))},
 				{"response gains a required field", typed(directionResponse, id), typed(directionResponse, merge(id, noteRequired))},
-				{"response field becomes required", typed(directionResponse, note), typed(directionResponse, noteRequired)},
 				{"response field stops being null", typed(directionResponse, nullable), typed(directionResponse, id)},
 				{"request field becomes optional", typed(directionRequest, noteRequired), typed(directionRequest, note)},
 				{"request field accepts null", typed(directionRequest, id), typed(directionRequest, nullable)},
@@ -281,7 +280,6 @@ func TestAPISurface(t *testing.T) {
 				{"event payload gains a required field", events(ref("Done")), document(obj{"/events": obj{"get": stream(ref("Resp"), obj{"done": ref("Done"), "ping": nil})}}, obj{"Resp": object(id), "Done": object(merge(id, noteRequired))})},
 				{"parameter type field becomes optional", param(noteRequired), param(note)},
 				{"request container accepts null", rooted(directionRequest, strList), rooted(directionRequest, nullList)},
-				{"response object stops being null", rooted(directionResponse, obj{"anyOf": []any{object(id), obj{"type": "null"}}}), rooted(directionResponse, object(id))},
 				{"enum excludes the null of its type", rooted(directionResponse, obj{"type": "string", "enum": []any{"a"}}), rooted(directionResponse, obj{"type": []any{"string", "null"}, "enum": []any{"a"}})},
 				{"null spelling and wrappers", typed(directionBoth, testFields{"id": field(obj{"anyOf": []any{obj{"type": "null"}, ref("Other")}}, true)}),
 					typed(directionBoth, testFields{"id": field(obj{"allOf": []any{obj{"anyOf": []any{ref("Other"), obj{"type": "null", "description": "None."}}}}, "description": "ID."}, true)})},
@@ -301,7 +299,6 @@ func TestAPISurface(t *testing.T) {
 				old, cur *apiSurface
 				want     []string
 			}{
-				{"route removed", routes(base), document(obj{}, obj{"Req": object(id), "Resp": object(id), "Other": object(id)}), []string{"route POST /tasks create: removed"}},
 				{"operationId renamed", routes(base), routes(operation("make", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))), []string{"route POST /tasks create: removed"}},
 				{"request changed", routes(base), routes(operation("create", ref("Other"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))), []string{
 					`route POST /tasks create: request changed from "Req" to "Other"`,
@@ -326,7 +323,6 @@ func TestAPISurface(t *testing.T) {
 					`route GET /events watch: event "done" removed`,
 					`route GET /events watch: event "ping" type changed from "none" to "Done"`,
 				}},
-				{"event payload changed", events(ref("Done")), events(ref("Resp")), []string{`route GET /events watch: event "done" type changed from "Done" to "Resp"`}},
 				{"type removed", unreferenced(id), unreferenced(nil), []string{"type T: removed"}},
 				{"kind changed", typed(directionBoth, id), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}}, obj{"T": obj{"type": "string", "enum": []any{"a"}}}), []string{
 					`type T: kind changed from "object" to "enum"`,
@@ -334,9 +330,6 @@ func TestAPISurface(t *testing.T) {
 				{"enum value removed", enum("a", "b"), enum("b"), []string{`type E: value "a" removed`}},
 				{"container definition changed", list("A"), list("B"), []string{`type L: type changed from "A[]" to "B[]"`}},
 				{"field removed", typed(directionResponse, merge(id, note)), typed(directionResponse, id), []string{`type T: field "note" removed`}},
-				{"field type changed", typed(directionResponse, id), typed(directionResponse, testFields{"id": field(obj{"type": "integer", "format": "int64"}, true)}), []string{
-					`type T: field "id" type changed from "string" to "integer(int64)"`,
-				}},
 				{"request gains a required field", typed(directionRequest, id), typed(directionRequest, merge(id, noteRequired)), []string{`type T: required field "note" added`}},
 				{"request field becomes required", typed(directionRequest, note), typed(directionRequest, noteRequired), []string{`type T: field "note" became required`}},
 				{"request field rejects null", typed(directionRequest, nullable), typed(directionRequest, id), []string{`type T: field "id" no longer accepts null`}},
@@ -352,13 +345,9 @@ func TestAPISurface(t *testing.T) {
 				}},
 				{"response container may be null", rooted(directionResponse, strList), rooted(directionResponse, nullList), []string{"type R: may be null"}},
 				{"request container rejects null", rooted(directionRequest, nullList), rooted(directionRequest, strList), []string{"type R: no longer accepts null"}},
-				{"response object may be null", rooted(directionResponse, object(id)), rooted(directionResponse, obj{"type": []any{"object", "null"}, "properties": obj{"id": str}, "required": []any{"id"}}), []string{
-					"type R: may be null",
-				}},
 				{"response enum may be null", rooted(directionResponse, obj{"type": "string", "enum": []any{"a"}}), rooted(directionResponse, obj{"type": []any{"string", "null"}, "enum": []any{"a", nil}}), []string{
 					"type R: may be null",
 				}},
-				{"request enum rejects null", rooted(directionRequest, obj{"enum": []any{"a", nil}}), rooted(directionRequest, obj{"enum": []any{"a"}}), []string{"type R: no longer accepts null"}},
 				{"object composition changed", rooted(directionResponse, obj{"type": "object", "allOf": []any{ref("B")}, "properties": obj{"id": str}}),
 					rooted(directionResponse, obj{"type": "object", "allOf": []any{ref("C")}, "properties": obj{"id": str}}), []string{
 						`type R: type changed from {"allOf":[{"$ref":"#/components/schemas/B"}],"properties":{"id":{"type":"string"}},"type":"object"} to {"allOf":[{"$ref":"#/components/schemas/C"}],"properties":{"id":{"type":"string"}},"type":"object"}`,

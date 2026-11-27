@@ -9,6 +9,10 @@ import (
 
 type testResponse struct{}
 
+type testCustom struct{}
+
+type testName string
+
 func TestConfig(t *testing.T) {
 	t.Parallel()
 	t.Run("Validate", func(t *testing.T) {
@@ -20,11 +24,9 @@ func TestConfig(t *testing.T) {
 				cfg  Config[string]
 			}{
 				{"empty specification", Config[string]{}},
-				{"root route without output configuration", Config[string]{Routes: []Route{{Name: "get", Method: "GET", Resp: reflect.TypeFor[testResponse]()}}}},
-				{"default SSE method and payloadless event", Config[string]{Routes: []Route{{Name: "events", Path: "/events", IsSSE: true, Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}}}}}},
-				{"output rules are deferred", Config[string]{KotlinPackage: "invalid..package", Routes: []Route{{Name: "events", IsSSE: true, Path: "/{onReady}", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}}}}}},
-				{"special type schema", Config[string]{SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `{"type": "string"}`}}}},
+				{"output rules are deferred", Config[string]{KotlinPackage: "invalid..package", Routes: []Route{{Name: "events", IsSSE: true, Path: "/{onReady}", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}, {Name: "failed", Handler: "onError"}}}}}},
 				{"scoped method names are output dependent", Config[string]{ClientScopes: []ClientScope{{Name: "ws", PathPrefix: "/ws/{id}", Parameter: "id"}}, Routes: []Route{{Name: "get", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testResponse]()}, {Name: "get", Method: "GET", Path: "/ws/{id}", Resp: reflect.TypeFor[testResponse]()}}}},
+				{"special type with source and schema", Config[string]{SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testCustom](), TSType: "testCustom", TSSource: "export type testCustom = string", TSValidator: "check", TSValidate: "check(%[1]s)", JSONSchema: `{"type": "string"}`}}}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -36,6 +38,13 @@ func TestConfig(t *testing.T) {
 		})
 		t.Run("error", func(t *testing.T) {
 			t.Parallel()
+			special := func(change func(*SpecialType)) func(*Config[string]) {
+				return func(c *Config[string]) {
+					s := SpecialType{Type: reflect.TypeFor[testCustom](), TSType: "testCustom", TSSource: "export type testCustom = string"}
+					change(&s)
+					c.SpecialTypes = []SpecialType{s}
+				}
+			}
 			for _, tc := range []struct {
 				name   string
 				change func(*Config[string])
@@ -43,30 +52,26 @@ func TestConfig(t *testing.T) {
 			}{
 				{"nil seed", func(c *Config[string]) { c.ExtraSeeds = []reflect.Type{nil} }, `ExtraSeeds[0]: type must not be nil`},
 				{"nil special type", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{}} }, `SpecialTypes[0]: type must not be nil`},
-				{"special type schema array", func(c *Config[string]) {
-					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `[]`}}
-				}, `SpecialTypes[0]: JSONSchema must be a JSON object`},
-				{"special type schema null", func(c *Config[string]) {
-					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `null`}}
-				}, `SpecialTypes[0]: JSONSchema must be a JSON object`},
-				{"special type schema trailing data", func(c *Config[string]) {
-					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testResponse](), JSONSchema: `{} {}`}}
-				}, `SpecialTypes[0]: JSONSchema must be a JSON object`},
-				{"invalid scope", func(c *Config[string]) { c.ClientScopes = []ClientScope{{Name: "bad-name"}} }, `ClientScopes[0]: invalid name "bad-name"`},
+				{"duplicate special type", func(c *Config[string]) {
+					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testCustom]()}, {Type: reflect.TypeFor[testCustom]()}}
+				}, `SpecialTypes[1]: duplicate type apispec.testCustom`},
+				{"source mapping names another type", special(func(s *SpecialType) { s.TSType = "unknown" }), `SpecialTypes[0]: source mapping must name its Go type`},
+				{"validator without TypeScript validation", special(func(s *SpecialType) { s.TSValidator = "check" }), `SpecialTypes[0]: TSValidator requires TypeScript source, a valid name, and TSValidate`},
+				{"schema is not an object", special(func(s *SpecialType) { s.JSONSchema = `[]` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
+				{"schema is null", special(func(s *SpecialType) { s.JSONSchema = `null` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
+				{"nil dependency", special(func(s *SpecialType) { s.Dependencies = []reflect.Type{nil} }), `SpecialTypes[0]: Dependencies[0] must not be nil`},
+				{"invalid scope name", func(c *Config[string]) { c.ClientScopes = []ClientScope{{Name: "bad-name"}} }, `ClientScopes[0]: invalid name "bad-name"`},
+				{"duplicate scope", func(c *Config[string]) {
+					scope := ClientScope{Name: "ws", PathPrefix: "/ws/{id}", Parameter: "id"}
+					c.ClientScopes = []ClientScope{scope, scope}
+				}, `ClientScopes[1]: duplicate name "ws"`},
+				{"malformed scope path", func(c *Config[string]) {
+					c.ClientScopes = []ClientScope{{Name: "ws", PathPrefix: "/ws/{", Parameter: "id"}}
+				}, `ClientScopes[0]: path "/ws/{" contains malformed parameters or URL delimiters`},
 				{"missing scope parameter", func(c *Config[string]) {
 					c.ClientScopes = []ClientScope{{Name: "ws", PathPrefix: "/ws", Parameter: "id"}}
 				}, `ClientScopes[0]: parameter "id" must occur in PathPrefix`},
-				{"missing response", func(c *Config[string]) { c.Routes[0].Resp = nil }, `routes[0] ("get"): response type is required`},
-				{"malformed path", func(c *Config[string]) { c.Routes[0].Path = "/{id" }, `routes[0] ("get"): path "/{id" contains malformed parameters or URL delimiters`},
-				{"duplicate parameter", func(c *Config[string]) { c.Routes[0].Path = "/{id}"; c.Routes[0].QueryParams = []string{"id"} }, `routes[0] ("get"): duplicate parameter "id"`},
-				{"duplicate event", func(c *Config[string]) {
-					c.Routes[0].IsSSE = true
-					c.Routes[0].SSEEvents = []SSEEvent{{Name: "ready", Handler: "onReady"}, {Name: "ready", Handler: "onAgain"}}
-				}, `routes[0] ("get"): SSEEvents[1]: event name "ready" is empty or duplicated`},
-				{"duplicate handler", func(c *Config[string]) {
-					c.Routes[0].IsSSE = true
-					c.Routes[0].SSEEvents = []SSEEvent{{Name: "ready", Handler: "onReady"}, {Name: "reset", Handler: "onReady"}}
-				}, `routes[0] ("get"): SSEEvents[1]: handler "onReady" is invalid or duplicated`},
+				{"invalid route", func(c *Config[string]) { c.Routes[0].Resp = nil }, `routes[0] ("get"): response type is required`},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -91,10 +96,10 @@ func TestRoute(t *testing.T) {
 				name  string
 				route Route
 			}{
-				{"root", Route{Name: "get", Method: "GET", Resp: reflect.TypeFor[testResponse]()}},
-				{"keyword identifier", Route{Name: "type", Method: "GET", Path: "/{range}", QueryParams: []string{"default"}, Resp: reflect.TypeFor[testResponse]()}},
-				{"SSE notification", Route{Name: "events", IsSSE: true, Path: "/events", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}}}},
-				{"generated callback names are deferred", Route{Name: "events", IsSSE: true, Path: "/events", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onError"}}}},
+				{"root path", Route{Name: "get", Method: "GET", Resp: reflect.TypeFor[testResponse]()}},
+				{"keyword identifiers", Route{Name: "type", Method: "GET", Path: "/{range}", QueryParams: []string{"default"}, Resp: reflect.TypeFor[testResponse]()}},
+				{"default SSE method and payloadless event", Route{Name: "events", IsSSE: true, Path: "/events", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}}}},
+				{"typed query", Route{Name: "list", Method: "GET", Path: "/items", Query: reflect.TypeFor[testResponse](), Resp: reflect.TypeFor[testResponse]()}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -106,20 +111,45 @@ func TestRoute(t *testing.T) {
 		})
 		t.Run("error", func(t *testing.T) {
 			t.Parallel()
+			type É struct{} //nolint:asciicheck // The reflected name exercises ASCII validation.
 			for _, tc := range []struct {
 				name   string
 				change func(*Route)
 				want   string
 			}{
-				{"missing response", func(r *Route) { r.Resp = nil }, "response type is required"},
-				{"invalid name", func(r *Route) { r.Name = "1get" }, `invalid name "1get"`},
+				{"invalid name", func(r *Route) { r.Name = "get-event" }, `invalid name "get-event"`},
 				{"missing method", func(r *Route) { r.Method = "" }, "HTTP method is required"},
-				{"malformed path", func(r *Route) { r.Path = "/{id" }, `path "/{id" contains malformed parameters or URL delimiters`},
-				{"duplicate parameter", func(r *Route) { r.Path = "/{id}"; r.QueryParams = []string{"id"} }, `duplicate parameter "id"`},
+				{"unsupported method", func(r *Route) { r.Method = "get" }, `unsupported HTTP method "get"`},
+				{"non-GET SSE", func(r *Route) { r.IsSSE = true; r.Method = "POST" }, "SSE method must be GET"},
 				{"SSE request", func(r *Route) { r.IsSSE = true; r.Req = reflect.TypeFor[testResponse]() }, "SSE routes do not support request types"},
 				{"SSE array", func(r *Route) { r.IsSSE = true; r.IsArray = true }, "SSE routes do not support array responses"},
 				{"SSE headers", func(r *Route) { r.IsSSE = true; r.HeadersArg = true }, "SSE routes do not support custom header arguments"},
+				{"relative path", func(r *Route) { r.Path = "event" }, `path "event" must start with /`},
+				{"malformed path", func(r *Route) { r.Path = "/{id" }, `path "/{id" contains malformed parameters or URL delimiters`},
+				{"invalid path parameter", func(r *Route) { r.Path = "/{1id}" }, `path "/{1id}" has invalid parameter "1id"`},
+				{"repeated path parameter", func(r *Route) { r.Path = "/{id}/{id}" }, `path "/{id}/{id}" repeats parameter "id"`},
+				{"missing response", func(r *Route) { r.Resp = nil }, "response type is required"},
+				{"unnamed response", func(r *Route) { r.Resp = reflect.TypeFor[struct{}]() }, "response type struct {} must be named"},
+				{"non-ASCII response", func(r *Route) { r.Resp = reflect.TypeFor[É]() }, "response type apispec.É must have an ASCII identifier name"},
+				{"pointer request", func(r *Route) { r.Req = reflect.TypeFor[*testResponse]() }, "request type *apispec.testResponse must be named"},
+				{"nonstruct query", func(r *Route) { r.Query = reflect.TypeFor[testName]() }, "query type must be a struct"},
+				{"typed query with query parameters", func(r *Route) { r.Query = reflect.TypeFor[testResponse](); r.QueryParams = []string{"cursor"} }, "typed query cannot be combined with QueryParams"},
+				{"invalid query parameter", func(r *Route) { r.QueryParams = []string{"page-size"} }, `invalid query parameter "page-size"`},
+				{"duplicate parameter", func(r *Route) { r.Path = "/{id}"; r.QueryParams = []string{"id"} }, `duplicate parameter "id"`},
 				{"events require SSE", func(r *Route) { r.SSEEvents = []SSEEvent{{Name: "ready", Handler: "onReady"}} }, "SSEEvents requires IsSSE"},
+				{"empty event name", func(r *Route) { r.IsSSE = true; r.SSEEvents = []SSEEvent{{Handler: "onReady"}} }, `SSEEvents[0]: event name "" is empty or duplicated`},
+				{"duplicate event", func(r *Route) {
+					r.IsSSE = true
+					r.SSEEvents = []SSEEvent{{Name: "ready", Handler: "onReady"}, {Name: "ready", Handler: "onAgain"}}
+				}, `SSEEvents[1]: event name "ready" is empty or duplicated`},
+				{"duplicate handler", func(r *Route) {
+					r.IsSSE = true
+					r.SSEEvents = []SSEEvent{{Name: "ready", Handler: "onReady"}, {Name: "reset", Handler: "onReady"}}
+				}, `SSEEvents[1]: handler "onReady" is invalid or duplicated`},
+				{"unnamed event response", func(r *Route) {
+					r.IsSSE = true
+					r.SSEEvents = []SSEEvent{{Name: "ready", Handler: "onReady", Resp: reflect.TypeFor[struct{}]()}}
+				}, "SSEEvents[0]: response type struct {} must be named"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()

@@ -1,7 +1,0 @@
-@Serializable
-data class testKotlinDocumentedFields(
-    /** Name is the display name. */
-    val name: String,
-    /** ID is optional. */
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val id: String? = null,
-)
