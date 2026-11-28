@@ -259,6 +259,8 @@ class ApiClient(
             .method(method, requestBody)
             .header("Content-Type", "application/json")
             .apply {
+                header("X-Request-ID", java.util.UUID.randomUUID().toString())
+                if (method != "GET" && method != "HEAD") header("Idempotency-Key", "\"${java.util.UUID.randomUUID()}\"")
                 headers.forEach { (name, value) -> header(name, value) }
                 tokenProvider?.invoke()?.let { header("Authorization", "Bearer $it") }
             }
@@ -829,6 +831,10 @@ public final class ApiClient {
         var req = URLRequest(url: URL(string: baseURL + path)!)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-ID")
+        if method != "GET" && method != "HEAD" {
+            req.setValue("\"\(UUID().uuidString)\"", forHTTPHeaderField: "Idempotency-Key")
+        }
         for (name, value) in headers {
             req.setValue(value, forHTTPHeaderField: name)
         }
@@ -1726,12 +1732,22 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 
 	b.WriteString("export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;\n\n")
 	if hasRequest {
+		// getRandomValues, unlike randomUUID, also works outside secure contexts.
+		b.WriteString(`function randomID(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+`)
 		b.WriteString(`function makeRequester(fetchFn: FetchFn) {
   return async function request<T>(method: string, path: string, body: unknown, headers: Record<string, string> | undefined, callerSignal?: AbortSignal): Promise<T> {
     const deadline = AbortSignal.timeout(60_000);
     const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
     signal.throwIfAborted();
-    const init: RequestInit = { method, headers: { "Content-Type": "application/json", ...headers }, signal };
+    // A new X-Request-ID for each call and, on a write, a new Idempotency-Key, which a retry
+    // resending this request keeps, so the server can recognize a repeated write.
+    const ids: Record<string, string> = { "X-Request-ID": randomID() };
+    if (method !== "GET" && method !== "HEAD") ids["Idempotency-Key"] = ` + "`\"${randomID()}\"`" + `;
+    const init: RequestInit = { method, headers: { "Content-Type": "application/json", ...ids, ...headers }, signal };
     if (body !== undefined) init.body = JSON.stringify(body);
     const res = await fetchFn(path, init);
     if (!res.ok) {

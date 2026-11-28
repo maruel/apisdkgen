@@ -273,6 +273,10 @@ public final class ApiClient {
         var req = URLRequest(url: URL(string: baseURL + path)!)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-ID")
+        if method != "GET" && method != "HEAD" {
+            req.setValue("\"\(UUID().uuidString)\"", forHTTPHeaderField: "Idempotency-Key")
+        }
         for (name, value) in headers {
             req.setValue(value, forHTTPHeaderField: name)
         }

@@ -71,6 +71,8 @@ class ApiClient(
             .method(method, requestBody)
             .header("Content-Type", "application/json")
             .apply {
+                header("X-Request-ID", java.util.UUID.randomUUID().toString())
+                if (method != "GET" && method != "HEAD") header("Idempotency-Key", "\"${java.util.UUID.randomUUID()}\"")
                 headers.forEach { (name, value) -> header(name, value) }
                 tokenProvider?.invoke()?.let { header("Authorization", "Bearer $it") }
             }

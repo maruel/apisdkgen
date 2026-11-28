@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -948,7 +949,20 @@ func testTypedQueryClients(t *testing.T) {
 			if err := api.Generate(); err != nil {
 				t.Fatal(err)
 			}
+			var idsMu sync.Mutex
+			ids := map[string]bool{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Each call carries a new X-Request-ID, and a write also a new quoted Idempotency-Key.
+				if !strings.HasPrefix(r.URL.Path, "/events") {
+					id, key := r.Header.Get("X-Request-ID"), r.Header.Get("Idempotency-Key")
+					write := r.Method != http.MethodGet
+					idsMu.Lock()
+					if id == "" || ids[id] || write != (key != "") || (write && (len(key) < 3 || key[0] != '"' || key[len(key)-1] != '"' || ids[key])) {
+						t.Errorf("%s %s: X-Request-ID %q, Idempotency-Key %q; want new IDs, the key on writes only", r.Method, r.URL.Path, id, key)
+					}
+					ids[id], ids[key] = true, true
+					idsMu.Unlock()
+				}
 				if r.URL.Path == "/rate-limited" {
 					// A plain-text body, not the error model, as a proxy or rate limiter sends.
 					w.Header().Set("Retry-After", "7")
