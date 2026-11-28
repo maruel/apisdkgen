@@ -4,8 +4,11 @@ package apisdkgen
 
 import (
 	"bytes"
+	"cmp"
 	"encoding"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/maruel/apisdkgen/apispec"
 )
@@ -45,18 +49,14 @@ func NewStorageSchema(path string, spec apispec.Storage) StorageSchema {
 //     array or a map.
 //   - a field: removal; a changed type, including its constraints such as the
 //     bounds of a sized integer, the length of an array, the key type of a
-//     map, and the whole JSONSchema of a SpecialTypes entry; no longer
-//     accepting null.
+//     map, and the whole explicit schema of a built-in type or a
+//     SpecialTypes entry; no longer accepting null.
 //
-// The schema states what the reader accepts. Both readers decode an absent
-// key as its zero value, so no field is required and adding a field never
-// breaks. encoding/json reads null into a field, element, or map value as nil
-// or a no-op, so each admits null, except a non-interface value with a
-// SpecialTypes entry: its UnmarshalJSON receives the null, so its explicit
-// schema applies verbatim. A pointer to such a type, or an interface with an
-// entry, admits null, since encoding/json sets it to nil without that call.
-// Turning that pointer into a value therefore breaks. TOML has no null. Descriptions, defaults, examples, and key order
-// never count.
+// The schema states what the reader accepts, as described by [apispec.JSON]
+// and [apispec.TOML], so no field is required and adding a field never breaks.
+// A pointer admits null even when its element's explicit schema does not, so
+// turning that pointer into a value breaks. Descriptions, defaults, examples,
+// and key order never count.
 // A file absent from the tag is unreleased and may change freely; removing a
 // released file is not reported. Ship a breaking change as a new storage
 // version.
@@ -118,14 +118,18 @@ func (s *StorageSchema) prepare() (string, error) {
 	return content, nil
 }
 
-// render emits the definitions with the SDK's Go type mapping. Every reached
-// package counts as an SDK package, so every named type gets a definition.
+// render emits the definitions with the SDK's Go type mapping. The package of
+// every walked type counts as an SDK package, so each gets a definition.
 func (s *StorageSchema) render() (string, error) {
-	cfg := &apispec.Config[string]{SDKPackagePaths: storagePackages(s.spec.Types), SpecialTypes: s.spec.SpecialTypes}
-	types, err := s.walkTypes(cfg)
+	types, specials, err := s.walkTypes()
 	if err != nil {
 		return "", err
 	}
+	pkgs := map[string]struct{}{}
+	for _, t := range types {
+		pkgs[t.PkgPath()] = struct{}{}
+	}
+	cfg := &apispec.Config[string]{SDKPackagePaths: pkgs, SpecialTypes: specials}
 	docs, err := loadDocsInDir(filepath.Dir(s.path), cfg, types)
 	if err != nil {
 		return "", fmt.Errorf("loading docs: %w", err)
@@ -145,10 +149,30 @@ func (s *StorageSchema) render() (string, error) {
 	return b.String(), nil
 }
 
+// jsonBuiltins holds the schema of each type that encoding/json/v2 encodes
+// natively despite its methods. It reads null into either natively, without
+// calling their methods.
+// json.RawMessage is an alias of jsontext.Value.
+var jsonBuiltins = []apispec.SpecialType{
+	{Type: reflect.TypeFor[time.Time](), JSONSchema: `{"type":"string","format":"date-time"}`},
+	{Type: reflect.TypeFor[jsontext.Value](), JSONSchema: `{}`},
+}
+
 // walkTypes returns each named type that the spec's format reads from its
-// roots, stopping at SpecialTypes entries. A type whose custom codec the format
-// would call, an interface, and an anonymous struct need an entry instead.
-func (s *StorageSchema) walkTypes(cfg *apispec.Config[string]) ([]reflect.Type, error) {
+// roots, and the explicit schemas: the SpecialTypes entries and, for JSON, the
+// built-in schemas they do not replace. The walk stops at each explicit
+// schema. Any other type whose custom codec the format would call, an
+// interface, and an anonymous struct need one.
+func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, error) {
+	spec := &s.spec
+	specials := slices.Clone(spec.SpecialTypes)
+	if spec.Format == apispec.JSON {
+		for _, b := range jsonBuiltins {
+			if !hasSpecial(specials, b.Type) {
+				specials = append(specials, b)
+			}
+		}
+	}
 	seen := map[reflect.Type]struct{}{}
 	names := map[string]reflect.Type{}
 	var order []reflect.Type
@@ -157,14 +181,17 @@ func (s *StorageSchema) walkTypes(cfg *apispec.Config[string]) ([]reflect.Type, 
 		for t.Kind() == reflect.Pointer {
 			t = t.Elem()
 		}
-		if _, ok := seen[t]; ok || lookupSpecial(cfg, t) != nil {
+		if _, ok := seen[t]; ok {
 			return nil
 		}
 		seen[t] = struct{}{}
-		if customCodec(s.spec.Format, t) {
+		if hasSpecial(specials, t) {
+			return nil
+		}
+		if customCodec(spec.Format, t) {
 			return fmt.Errorf("%s has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes", t)
 		}
-		if s.spec.Format == apispec.TOML && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
+		if spec.Format == apispec.TOML && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
 			return fmt.Errorf("byte slice %s has no TOML form; give it a JSONSchema in SpecialTypes", t)
 		}
 		switch t.Kind() {
@@ -174,7 +201,7 @@ func (s *StorageSchema) walkTypes(cfg *apispec.Config[string]) ([]reflect.Type, 
 			if t.Name() == "" {
 				return fmt.Errorf("anonymous struct %s needs a named type or a JSONSchema in SpecialTypes", t)
 			}
-			fields, err := schemaFields(cfg, s.spec.Format, t)
+			fields, err := storageFields(spec.Format, t)
 			if err != nil {
 				return err
 			}
@@ -206,57 +233,144 @@ func (s *StorageSchema) walkTypes(cfg *apispec.Config[string]) ([]reflect.Type, 
 		}
 		return nil
 	}
-	for _, t := range s.spec.Types {
+	for i, t := range spec.Types {
+		if hasSpecial(specials, t) {
+			return nil, nil, fmt.Errorf("types[%d]: %s has its own schema; list the types that hold it", i, t)
+		}
 		if err := walk(t); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return order, nil
+	return order, specials, nil
 }
 
-// storagePackages returns the package of every named type reachable from
-// roots through any struct field, element, or key. It is a superset of the
-// packages whose types a storage schema defines; only reached types are emitted.
-func storagePackages(roots []reflect.Type) map[string]struct{} {
-	pkgs := map[string]struct{}{}
-	seen := map[reflect.Type]struct{}{}
-	var walk func(reflect.Type)
-	walk = func(t reflect.Type) {
-		if _, ok := seen[t]; ok {
-			return
-		}
-		seen[t] = struct{}{}
-		if t.PkgPath() != "" {
-			pkgs[t.PkgPath()] = struct{}{}
-		}
-		switch t.Kind() {
-		case reflect.Array, reflect.Pointer, reflect.Slice:
-			walk(t.Elem())
-		case reflect.Map:
-			walk(t.Key())
-			walk(t.Elem())
-		case reflect.Struct:
-			for f := range t.Fields() {
-				walk(f.Type)
-			}
-		default:
-			// Other kinds hold no other type.
-		}
-	}
-	for _, t := range roots {
-		walk(t)
-	}
-	return pkgs
+// hasSpecial reports whether specials holds an entry for t.
+func hasSpecial(specials []apispec.SpecialType, t reflect.Type) bool {
+	return slices.ContainsFunc(specials, func(e apispec.SpecialType) bool { return e.Type == t })
 }
 
 // customCodec reports whether format encodes or decodes t, or a pointer to t,
-// with its own methods. go-toml/v2 calls only text codecs by default.
+// with its own methods: for JSON, the methods that encoding/json/v2 calls;
+// go-toml/v2 calls only text codecs by default.
 func customCodec(format apispec.Format, t reflect.Type) bool {
 	codecs := []reflect.Type{reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextUnmarshaler]()}
 	if format == apispec.JSON {
-		codecs = append(codecs, reflect.TypeFor[json.Marshaler](), reflect.TypeFor[json.Unmarshaler]())
+		codecs = append(codecs, reflect.TypeFor[encoding.TextAppender](), reflect.TypeFor[jsonv2.Marshaler](), reflect.TypeFor[jsonv2.MarshalerTo](), reflect.TypeFor[jsonv2.Unmarshaler](), reflect.TypeFor[jsonv2.UnmarshalerFrom]())
 	}
 	return slices.ContainsFunc(codecs, func(c reflect.Type) bool { return t.Implements(c) || reflect.PointerTo(t).Implements(c) })
+}
+
+// decodesOwnNull reports whether t is the exception to the null rule of
+// [apispec.JSON]: a value whose UnmarshalJSON or UnmarshalJSONFrom method, on
+// t or *t, receives the null. A built-in is decoded natively instead.
+func decodesOwnNull(t reflect.Type) bool {
+	p := reflect.PointerTo(t)
+	return !hasSpecial(jsonBuiltins, t) && (p.Implements(reflect.TypeFor[jsonv2.Unmarshaler]()) || p.Implements(reflect.TypeFor[jsonv2.UnmarshalerFrom]()))
+}
+
+// storageFields returns the fields of struct t that format reads.
+func storageFields(format apispec.Format, t reflect.Type) ([]schemaField, error) {
+	if format == apispec.TOML {
+		return tomlFields(t), nil
+	}
+	return jsonV2Fields(t)
+}
+
+// jsonV2Fields returns the fields that encoding/json/v2 reads into struct t,
+// as described by [apispec.JSON]: a breadth-first search through embedded
+// structs, where an embedded struct already seen contributes its own fields
+// but not those it embeds.
+func jsonV2Fields(t reflect.Type) ([]schemaField, error) {
+	queue := []jsonV2QueueEntry{{t, nil, true}}
+	seen := map[reflect.Type]struct{}{t: {}}
+	var all []jsonV2Candidate
+	for i := 0; i < len(queue); i++ {
+		e := queue[i]
+		for sf := range e.typ.Fields() {
+			tag, _ := sf.Tag.Lookup("json")
+			if tag == "-" || (!sf.IsExported() && !sf.Anonymous) {
+				continue
+			}
+			name, opts := parseJSONTag(tag)
+			index := append(slices.Clone(e.index), sf.Index...)
+			if slices.Contains(opts, "embed") || (sf.Anonymous && name == "") {
+				base := sf.Type
+				if base.Kind() == reflect.Pointer && base.Name() == "" {
+					base = base.Elem()
+				}
+				if base.Kind() != reflect.Struct {
+					return nil, fmt.Errorf("%s.%s: embedded %s holds unknown members; storage schemas support only embedded structs", e.typ, sf.Name, base)
+				}
+				if base != sf.Type && !sf.IsExported() {
+					return nil, fmt.Errorf("%s.%s: encoding/json/v2 cannot allocate an unexported embedded pointer to read its fields; embed it by value or export it", e.typ, sf.Name)
+				}
+				if e.visit {
+					_, ok := seen[base]
+					queue = append(queue, jsonV2QueueEntry{base, index, !ok})
+				}
+				seen[base] = struct{}{}
+				continue
+			}
+			if slices.Contains(opts, "string") {
+				return nil, fmt.Errorf("%s.%s: json option string is not supported; use an explicit string wire field", e.typ, sf.Name)
+			}
+			f := jsonV2Candidate{schemaField{field: sf, owner: e.typ, name: name, optional: true, nullable: true}, index, name != ""}
+			if f.name == "" {
+				f.name = sf.Name
+			}
+			all = append(all, f)
+		}
+	}
+	slices.SortStableFunc(all, func(a, b jsonV2Candidate) int {
+		return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(len(a.index), len(b.index)), compareBool(b.tagged, a.tagged))
+	})
+	var out []jsonV2Candidate
+	for len(all) != 0 {
+		n := 1
+		for n < len(all) && all[n].name == all[0].name {
+			n++
+		}
+		if n == 1 || len(all[0].index) != len(all[1].index) || all[0].tagged != all[1].tagged {
+			out = append(out, all[0])
+		}
+		all = all[n:]
+	}
+	slices.SortFunc(out, func(a, b jsonV2Candidate) int { return slices.Compare(a.index, b.index) })
+	fields := make([]schemaField, len(out))
+	for i := range out {
+		fields[i] = out[i].schemaField
+	}
+	return fields, nil
+}
+
+// jsonV2QueueEntry is a struct that [jsonV2Fields] visits: the root or an
+// embedded struct at index, whose own embedded structs it visits only if
+// visit is set.
+type jsonV2QueueEntry struct {
+	typ   reflect.Type
+	index []int
+	visit bool
+}
+
+// jsonV2Candidate is a field that [jsonV2Fields] keeps unless another field
+// of its name dominates it.
+type jsonV2Candidate struct {
+	schemaField
+
+	index  []int
+	tagged bool // The tag names the field.
+}
+
+// compareBool orders false before true.
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
 }
 
 // tomlFields returns the fields that go-toml/v2 decodes into struct t, as

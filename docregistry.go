@@ -2899,7 +2899,7 @@ func (d *docRegistry[C]) definitions(types []reflect.Type) (map[string]*jsonSche
 	for _, t := range types {
 		var s *jsonSchema
 		switch {
-		case jsonByteSlice(t):
+		case t.Kind() == reflect.Slice && d.base64Bytes(t):
 			s = &jsonSchema{Type: "string", ContentEncoding: "base64"}
 		case t.Kind() == reflect.Slice:
 			items, err := d.schema(t.Elem(), true)
@@ -2936,10 +2936,8 @@ func (d *docRegistry[C]) definitions(types []reflect.Type) (map[string]*jsonSche
 
 // schema maps a Go type to a fresh schema following goTypeToDocValue:
 // nullable admits null for pointers, slices, and maps. In a JSON storage
-// schema, nullable marks a position that encoding/json reads null into: it
-// admits null unless a value has a SpecialTypes entry, whose UnmarshalJSON
-// receives the null; a pointer or an interface is set to nil without that
-// call. TOML has no null.
+// schema, nullable marks a position that encoding/json/v2 reads null into,
+// which admits null as described by [apispec.JSON].
 func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, error) {
 	if nullable && d.storage == apispec.JSON {
 		if t.Kind() == reflect.Pointer {
@@ -2954,7 +2952,7 @@ func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, err
 			return nil, err
 		}
 		// An empty schema already admits null.
-		if m := lookupSpecial(d.cfg, t); m != nil && (t.Kind() != reflect.Interface || isEmptyJSONObject(m.JSONSchema)) {
+		if m := lookupSpecial(d.cfg, t); m != nil && (decodesOwnNull(t) || isEmptyJSONObject(m.JSONSchema)) {
 			return s, nil
 		}
 		return s.orNull(), nil
@@ -2991,8 +2989,15 @@ func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, err
 			// Named scalars are described inline by their kind.
 		}
 	}
-	if jsonByteSlice(t) {
-		return &jsonSchema{Type: "string", ContentEncoding: "base64"}, nil
+	if d.base64Bytes(t) {
+		s := &jsonSchema{Type: "string", ContentEncoding: "base64"}
+		if t.Kind() == reflect.Array {
+			// Padded base64 of exactly the array's length; the padding
+			// distinguishes lengths that encode to as many characters.
+			const c = "[A-Za-z0-9+/]"
+			s.Pattern = fmt.Sprintf("^(%s{4}){%d}%s$", c, t.Len()/3, [...]string{"", c + "{2}==", c + "{3}="}[t.Len()%3])
+		}
+		return s, nil
 	}
 	switch t.Kind() {
 	case reflect.String:
@@ -3076,7 +3081,7 @@ func (d *docRegistry[C]) mapSchema(t reflect.Type) (*jsonSchema, error) {
 }
 
 func (d *docRegistry[C]) structSchema(t reflect.Type) (*jsonSchema, error) {
-	fields, err := schemaFields(d.cfg, d.storage, t)
+	fields, err := d.schemaFields(t)
 	if err != nil {
 		return nil, err
 	}
@@ -3185,6 +3190,40 @@ func (d *docRegistry[C]) kotlinRootBytesSerializer(t reflect.Type) (string, bool
 	default:
 	}
 	return "", false
+}
+
+// base64Bytes reports whether the encoder of d writes t as a base64 string:
+// in a JSON storage schema, encoding/json/v2 does for a slice or an array of
+// unnamed bytes; otherwise encoding/json does as described by [jsonByteSlice].
+func (d *docRegistry[C]) base64Bytes(t reflect.Type) bool {
+	if d.storage != apispec.JSON {
+		return jsonByteSlice(t)
+	}
+	return (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && t.Elem().Kind() == reflect.Uint8 && t.Elem().PkgPath() == ""
+}
+
+// schemaFields returns the fields of struct t that the storage format reads and
+// writes, as described by [storageFields], or for an SDK the fields
+// encoding/json reads and writes.
+func (d *docRegistry[C]) schemaFields(t reflect.Type) ([]schemaField, error) {
+	if d.storage != "" {
+		return storageFields(d.storage, t)
+	}
+	fields, err := jsonFields(d.cfg, t)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schemaField, len(fields))
+	for i, f := range fields {
+		name, opts := parseJSONTag(f.field.Tag.Get("json"))
+		if name == "" {
+			name = f.field.Name
+		}
+		omittable := jsonOmittable(f.field.Type, opts)
+		nullable := !omittable || jsonThreeState(d.cfg, f.field.Type, opts)
+		out[i] = schemaField{field: f.field, owner: f.owner, name: name, optional: omittable, nullable: nullable}
+	}
+	return out, nil
 }
 
 type jsonField struct {
@@ -3358,32 +3397,6 @@ type schemaField struct {
 	name     string
 	optional bool // A writer may omit the field.
 	nullable bool // A writer may encode the field as null.
-}
-
-// schemaFields returns the fields of struct t that format reads and writes; an
-// empty format is JSON, like an SDK DTO. A storage reader decodes an absent key
-// as its zero value, so no storage field is required.
-func schemaFields[C ~string](cfg *apispec.Config[C], format apispec.Format, t reflect.Type) ([]schemaField, error) {
-	if format == apispec.TOML {
-		return tomlFields(t), nil
-	}
-	fields, err := jsonFields(cfg, t)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]schemaField, len(fields))
-	for i, f := range fields {
-		name, opts := parseJSONTag(f.field.Tag.Get("json"))
-		if name == "" {
-			name = f.field.Name
-		}
-		omittable := jsonOmittable(f.field.Type, opts)
-		// The reader of a storage field accepts null as described by
-		// docRegistry.schema, whatever the writer emits.
-		nullable := format != "" || !omittable || jsonThreeState(cfg, f.field.Type, opts)
-		out[i] = schemaField{field: f.field, owner: f.owner, name: name, optional: omittable || format != "", nullable: nullable}
-	}
-	return out, nil
 }
 
 // snakeToPascal converts SCREAMING_SNAKE_CASE to PascalCase ("BAD_REQUEST" → "BadRequest").

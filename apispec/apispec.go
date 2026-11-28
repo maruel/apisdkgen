@@ -1,6 +1,6 @@
 // Package apispec exposes API SDK and storage schema specification types.
 //
-// JSON fields follow encoding/json presence and null rules: fields without
+// SDK JSON fields follow encoding/json presence and null rules: fields without
 // omitempty or omitzero are required, including nil pointers, slices, and maps
 // encoded as null. Kotlin and Swift use JSONPresence for fields that distinguish
 // omission from null. Ordinary byte slices use Go's base64 string encoding.
@@ -312,13 +312,27 @@ type SpecialType struct {
 type Format string
 
 const (
-	// JSON follows encoding/json field selection, like SDK DTOs. The reader
-	// decodes an absent key as its zero value, so no field is required, and
-	// reads null into a field, element, or map value as nil or a no-op, so
-	// each admits null. A non-interface value with a SpecialTypes entry keeps
-	// its explicit schema verbatim, since its UnmarshalJSON receives the null;
-	// a pointer or an interface with an entry admits null, since the reader
-	// sets it to nil without that call.
+	// JSON follows encoding/json/v2 with its default options, which the
+	// consumer's readers and writers must use. Field selection follows its
+	// rules: a "-" tag hides a field, a tag name renames it, and an embedded
+	// struct, or a field with the embed option, contributes its fields; of
+	// the fields sharing a name, the only one at the shallowest depth, or the
+	// only tagged one there, wins. Names match case-sensitively; a field with
+	// the case:ignore option also reads its name in another case or with
+	// dashes and underscores, but the schema lists only the name that the
+	// writer emits. A slice or an array of unnamed bytes is a base64 string.
+	//
+	// The reader decodes an absent key as its zero value, so no field is
+	// required, and null as the zero value, so each field, element, and map
+	// value admits null. The exception is a value, neither a pointer nor an
+	// interface, whose UnmarshalJSON or UnmarshalJSONFrom method receives the
+	// null: its explicit schema applies verbatim.
+	//
+	// time.Time is an RFC 3339 string or null, and json.RawMessage, the same
+	// type as jsontext.Value, any value; they need no configuration, and an
+	// entry for them replaces that schema. Any other type with a JSON or text
+	// codec needs a SpecialTypes entry. An embedded map or jsontext.Value,
+	// which holds unknown members, and the string option are unsupported.
 	JSON Format = "JSON"
 	// TOML follows github.com/pelletier/go-toml/v2 decoding. An absent key
 	// decodes as its zero value, so no field is required, and TOML has no null.
@@ -332,11 +346,12 @@ const (
 // Storage describes the Go types persisted in one format, such as the records
 // of a JSON Lines table or a configuration file. Its schema defines every
 // named type reachable from Types through the fields that Format reads.
+// A type in Types must not have its own schema.
 //
 // Interface types and types with a custom marshaler or unmarshaler need an
-// entry in SpecialTypes: for JSON, a JSON or text one; for TOML, a text one.
-// Storage reads only the Type and JSONSchema of each entry, so it can share
-// entries with an SDK [Config].
+// explicit schema: for JSON, see [JSON]; for TOML, an entry in SpecialTypes
+// for a type with a text codec. Storage reads only the Type and JSONSchema of
+// each entry, so it can share entries with an SDK [Config].
 type Storage struct {
 	Format       Format
 	Types        []reflect.Type
@@ -371,9 +386,6 @@ func (s *Storage) Validate() error {
 		}
 		if slices.Contains(s.Types[:i], t) {
 			return fmt.Errorf("types[%d]: duplicate type %s", i, t)
-		}
-		if _, ok := specials[t]; ok {
-			return fmt.Errorf("types[%d]: %s has a SpecialTypes entry; list the types that hold it", i, t)
 		}
 	}
 	return nil

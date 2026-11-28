@@ -30,6 +30,12 @@
       "type": "object",
       "description": "testStoredRow is one persisted row.",
       "properties": {
+        "Kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "at": {
           "type": "integer",
           "minimum": 0
@@ -40,6 +46,12 @@
             "null"
           ],
           "contentEncoding": "base64"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "byID": {
           "type": [
@@ -74,22 +86,36 @@
             "$ref": "#/$defs/testStoredState"
           }
         },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^-?[0-9]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "extra": {},
         "hash": {
           "type": [
-            "array",
+            "string",
             "null"
           ],
-          "items": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0,
-            "maximum": 255
-          },
-          "minItems": 2,
-          "maxItems": 2
+          "pattern": "^([A-Za-z0-9+/]{4}){0}[A-Za-z0-9+/]{3}=$",
+          "contentEncoding": "base64"
         },
         "id": {
           "type": [
@@ -141,6 +167,26 @@
             "null"
           ]
         },
+        "octets": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
+          }
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "parent": {
           "anyOf": [
             {
@@ -158,6 +204,7 @@
           ],
           "format": "float"
         },
+        "raw": {},
         "small": {
           "type": [
             "integer",

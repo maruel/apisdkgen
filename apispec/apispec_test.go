@@ -190,7 +190,6 @@ func TestStorage(t *testing.T) {
 				{"no types", func(s *Storage) { s.Types = nil }, "at least one storage type is required"},
 				{"unnamed type", func(s *Storage) { s.Types = []reflect.Type{reflect.TypeFor[[]string]()} }, "types[0]: storage type []string must be named"},
 				{"duplicate type", func(s *Storage) { s.Types = append(s.Types, s.Types[0]) }, "types[1]: duplicate type apispec.testResponse"},
-				{"special root", func(s *Storage) { s.Types = []reflect.Type{reflect.TypeFor[testCustom]()} }, "types[0]: apispec.testCustom has a SpecialTypes entry; list the types that hold it"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()

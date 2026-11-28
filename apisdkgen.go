@@ -3,8 +3,8 @@
 // An [API] holds typed TypeScript, Kotlin, and Swift client SDKs, API
 // references, and OpenAPI documents generated from Go DTO types and route
 // definitions. A [StorageSchema] is the JSON Schema of Go types persisted as
-// JSON or TOML. Both reject changes that break what the most recent Git tag
-// released.
+// JSON, read and written by encoding/json/v2, or TOML. Both reject changes that
+// break what the most recent Git tag released.
 //
 // SDK specifications are defined by each package in an exported, immutable
 // SDKAPI variable of type apispec.Config with that API's error-code type. The

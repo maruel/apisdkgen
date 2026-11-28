@@ -36,8 +36,9 @@ err := schema.Generate()
 
 `Generate` and `Verify` reject a schema that no longer accepts data written by
 the release in the previous tag, such as a removed field or a changed field
-type. A JSON field accepts null unless its type has a `SpecialTypes` entry and
-is neither a pointer nor an interface.
+type. A JSON schema describes what `encoding/json/v2` reads and writes with
+its default options; read and write the files with it. `apispec.JSON` states
+the field, name, and null rules.
 
 See the [Go documentation](https://pkg.go.dev/github.com/maruel/apisdkgen)
 for the generator and specification contracts.

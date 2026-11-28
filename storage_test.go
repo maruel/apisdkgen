@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/maruel/apisdkgen/apispec"
 	"github.com/pelletier/go-toml/v2"
@@ -45,8 +47,40 @@ type testStoredText string
 
 func (testStoredText) storedValue() {}
 
+// testStoredCode has a text codec. encoding/json/v2 reads null into it as
+// zero without calling UnmarshalText.
+type testStoredCode int
+
+func (c testStoredCode) MarshalText() ([]byte, error) {
+	return strconv.AppendInt(nil, int64(c), 10), nil
+}
+
+func (c *testStoredCode) UnmarshalText(b []byte) error {
+	n, err := strconv.ParseInt(string(b), 10, 64)
+	*c = testStoredCode(n)
+	return err
+}
+
+// testStoredOctet is a named byte, which encoding/json/v2 encodes as a number.
+type testStoredOctet uint8
+
 type testStoredBase struct {
-	ID int64 `json:"id"`
+	ID   int64 `json:"id"`
+	Kind string
+	Rev  int64 `json:"rev"`
+}
+
+// TestStoredMeta is exported so that encoding/json/v2 can allocate it when
+// embedded by pointer.
+type TestStoredMeta struct {
+	Name  string `json:"name"` // Shadowed by the shallower testStoredRow.Name.
+	Class string `json:"Kind"` // Shadows the untagged testStoredBase.Kind.
+	Rev   int64  `json:"rev"`  // Conflicts with testStoredBase.Rev.
+	Owner string `json:"owner"`
+}
+
+type testStoredAudit struct {
+	By string `json:"by"`
 }
 
 type testStoredItem struct {
@@ -57,7 +91,9 @@ type testStoredItems []testStoredItem
 
 type testStoredRow struct {
 	testStoredBase
+	*TestStoredMeta
 
+	Audit  testStoredAudit   `json:",embed"`
 	Name   string            `json:"name"`
 	Note   string            `json:"note,omitempty"`
 	Parent *testStoredRow    `json:"parent,omitempty"`
@@ -77,6 +113,10 @@ type testStoredRow struct {
 	ByState map[testStoredState]int `json:"byState"`
 	ByID    map[int64]string        `json:"byID"`
 	Value   testStoredValue         `json:"value"`
+	Created time.Time               `json:"created"`
+	Raw     json.RawMessage         `json:"raw"`
+	Code    testStoredCode          `json:"code"`
+	Octets  []testStoredOctet       `json:"octets"`
 }
 
 type testTOMLLog struct {
@@ -132,6 +172,7 @@ const (
 func TestStorageSchema(t *testing.T) {
 	t.Parallel()
 	timeSchema := apispec.SpecialType{Type: reflect.TypeFor[testStoredTime](), JSONSchema: `{"type": "integer", "minimum": 0}`}
+	codeSchema := apispec.SpecialType{Type: reflect.TypeFor[testStoredCode](), JSONSchema: `{"type": "string", "pattern": "^-?[0-9]+$"}`}
 	asJSON := func(types ...reflect.Type) apispec.Storage {
 		return apispec.Storage{Format: apispec.JSON, Types: types}
 	}
@@ -151,15 +192,19 @@ func TestStorageSchema(t *testing.T) {
 			t.Run("JSON", func(t *testing.T) {
 				t.Parallel()
 				spec := asJSON(reflect.TypeFor[testStoredRow]())
-				spec.SpecialTypes = []apispec.SpecialType{timeSchema, {Type: reflect.TypeFor[any](), JSONSchema: `{}`}, {Type: reflect.TypeFor[testStoredValue](), JSONSchema: `{"type": "string"}`}}
+				spec.SpecialTypes = []apispec.SpecialType{timeSchema, codeSchema, {Type: reflect.TypeFor[any](), JSONSchema: `{}`}, {Type: reflect.TypeFor[testStoredValue](), JSONSchema: `{"type": "string"}`}}
 				row := testStoredRow{
-					ID: 1, Name: "a", Note: "b", State: "done", Tags: []string{"c"},
+					testStoredBase: testStoredBase{ID: 1, Kind: "shadowed", Rev: 2},
+					TestStoredMeta: &TestStoredMeta{Name: "shadowed", Class: "i", Rev: 3, Owner: "j"},
+					Audit:          testStoredAudit{By: "k"}, Name: "a", Note: "b", State: "done", Tags: []string{"c"},
 					Labels: map[string]string{"d": "e"}, Blob: []byte("f"), At: 2, Items: testStoredItems{{Count: 3}}, Extra: []any{nil},
 					Index: 4, Small: -5, Ratio: 0.5, Hash: [2]byte{6, 7}, ByState: map[testStoredState]int{"done": 8}, ByID: map[int64]string{-9: "g"}, Value: testStoredText("h"),
+					Created: time.Date(2026, 11, 27, 12, 34, 56, 789, time.FixedZone("", -7*3600)), Raw: json.RawMessage(`{"m":[null]}`), Code: -10, Octets: []testStoredOctet{11},
 				}
 				row.Parent = &testStoredRow{Name: "parent", State: "active"}
 				schema := generateStorage(t, schemaPath(t, t.TempDir(), testStorageSource), spec)
-				data, err := json.Marshal(row)
+				validate := storedValidator(t, schema, "testStoredRow")
+				data, err := jsonv2.Marshal(row)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -167,9 +212,31 @@ func TestStorageSchema(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				validateStored(t, schema, "testStoredRow", value)
+				if err := validate(value); err != nil {
+					t.Fatal(err)
+				}
 				// Every key may be absent.
-				validateStored(t, schema, "testStoredRow", map[string]any{})
+				if err := validate(map[string]any{}); err != nil {
+					t.Fatal(err)
+				}
+				// The schema admits null exactly where encoding/json/v2 reads it.
+				raw, err := json.Marshal(schema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc jsonSchemaDocument[struct {
+					Properties map[string]any `json:"properties"`
+				}]
+				if err := json.Unmarshal(raw, &doc); err != nil {
+					t.Fatal(err)
+				}
+				for name := range doc.Defs["testStoredRow"].Properties {
+					schemaErr := validate(map[string]any{name: nil})
+					readErr := jsonv2.Unmarshal([]byte(`{"`+name+`":null}`), &testStoredRow{})
+					if (schemaErr == nil) != (readErr == nil) {
+						t.Errorf("%s: null: schema: %v; encoding/json/v2: %v", name, schemaErr, readErr)
+					}
+				}
 			})
 			t.Run("TOML", func(t *testing.T) {
 				t.Parallel()
@@ -188,9 +255,14 @@ func TestStorageSchema(t *testing.T) {
 				if err := toml.Unmarshal(data, &value); err != nil {
 					t.Fatal(err)
 				}
-				validateStored(t, schema, "testTOMLFile", value)
+				validate := storedValidator(t, schema, "testTOMLFile")
+				if err := validate(value); err != nil {
+					t.Fatal(err)
+				}
 				// Every key may be absent.
-				validateStored(t, schema, "testTOMLFile", map[string]any{})
+				if err := validate(map[string]any{}); err != nil {
+					t.Fatal(err)
+				}
 			})
 			t.Run("outside a Git work tree", func(t *testing.T) {
 				t.Parallel()
@@ -215,6 +287,22 @@ func TestStorageSchema(t *testing.T) {
 					"testStoredRow.At: apisdkgen.testStoredTime has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes"},
 				{"unmarshaler without schema", asJSON(reflect.TypeFor[testStoredRecord]()),
 					"apisdkgen.testStoredRecord has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes"},
+				{"root with its own schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredCode]()}, SpecialTypes: []apispec.SpecialType{codeSchema}},
+					"types[0]: apisdkgen.testStoredCode has its own schema; list the types that hold it"},
+				{"string option", asJSON(func() reflect.Type {
+					type T struct {
+						N int64 `json:"n,string"`
+					}
+					return reflect.TypeFor[T]()
+				}()), "apisdkgen.T.N: json option string is not supported; use an explicit string wire field"},
+				{"unexported embedded pointer", asJSON(reflect.TypeFor[testStoredRef]()),
+					"apisdkgen.testStoredRef.testStoredBase: encoding/json/v2 cannot allocate an unexported embedded pointer to read its fields; embed it by value or export it"},
+				{"embedded fallback", asJSON(func() reflect.Type {
+					type T struct {
+						Unknown map[string]any `json:",embed"`
+					}
+					return reflect.TypeFor[T]()
+				}()), "apisdkgen.T.Unknown: embedded map[string]interface {} holds unknown members; storage schemas support only embedded structs"},
 				{"interface without schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredRow]()}, SpecialTypes: []apispec.SpecialType{timeSchema}},
 					"testStoredRow.Extra: interface type interface {} needs a JSONSchema in SpecialTypes"},
 				{"TOML byte slice", asTOML(reflect.TypeFor[testStoredItemBytes]()), "testStoredItemBytes.Data: byte slice []uint8 has no TOML form; give it a JSONSchema in SpecialTypes"},
@@ -432,6 +520,17 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}())}, `type T: field "a" type changed from {"maximum":4294967295,"minimum":0,"type":"integer"} | null to {"maximum":65535,"minimum":0,"type":"integer"} | null`},
+				{change{name: "byte array length changed", old: asJSON(func() reflect.Type {
+					type T struct {
+						H [2]byte `json:"h"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						H [3]byte `json:"h"`
+					}
+					return reflect.TypeFor[T]()
+				}())}, `type T: field "h" type changed from {"contentEncoding":"base64","pattern":"^([A-Za-z0-9+/]{4}){0}[A-Za-z0-9+/]{3}=$","type":"string"} | null to {"contentEncoding":"base64","pattern":"^([A-Za-z0-9+/]{4}){1}$","type":"string"} | null`},
 				{change{name: "map key type changed", old: asJSON(func() reflect.Type {
 					type T struct {
 						M map[string]int64 `json:"m"`
@@ -535,6 +634,10 @@ type testStoredTimeRow struct {
 	At testStoredTime `json:"at"`
 }
 
+type testStoredRef struct {
+	*testStoredBase
+}
+
 type testStoredItemBytes struct {
 	Data []byte `toml:"data"`
 }
@@ -574,9 +677,10 @@ func generateStorage(t *testing.T, path string, spec apispec.Storage) any {
 	return schema
 }
 
-// validateStored validates value against definition name of schema with an
-// independent implementation, rejecting properties that the schema omits.
-func validateStored(t *testing.T, schema any, name string, value any) {
+// storedValidator returns a function that validates a value against
+// definition name of schema with an independent implementation that asserts
+// formats and rejects properties that the schema omits.
+func storedValidator(t *testing.T, schema any, name string) func(any) error {
 	var closeObjects func(any)
 	closeObjects = func(v any) {
 		switch v := v.(type) {
@@ -597,6 +701,7 @@ func validateStored(t *testing.T, schema any, name string, value any) {
 	}
 	closeObjects(schema)
 	c := jsonschema.NewCompiler()
+	c.AssertFormat()
 	if err := c.AddResource("schema.json", schema); err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +709,5 @@ func validateStored(t *testing.T, schema any, name string, value any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Validate(value); err != nil {
-		t.Fatal(err)
-	}
+	return s.Validate
 }

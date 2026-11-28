@@ -396,6 +396,7 @@ func (s *jsonSchema) withDescription(doc string) *jsonSchema {
 // jsonSchemaFields marshals a jsonSchema's fields without its MarshalJSON method.
 type jsonSchemaFields jsonSchema
 
+// isEmptyJSONObject reports whether s is the JSON object {}.
 func isEmptyJSONObject(s string) bool {
 	var m map[string]json.RawMessage
 	return json.Unmarshal([]byte(s), &m) == nil && m != nil && len(m) == 0
