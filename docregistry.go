@@ -233,6 +233,7 @@ class ApiClient(
     private val baseURL: String = baseURL.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json".toMediaType()
+    private val secureRandom = java.security.SecureRandom()
 `)
 	if hasTypedQueries(d.cfg) {
 		b.WriteString(`
@@ -249,6 +250,9 @@ class ApiClient(
 	}
 
 	b.WriteString(`
+    /** 16 random bytes in unpadded base64url: 22 characters. */
+    private fun randomID(): String = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also { secureRandom.nextBytes(it) })
+
     private suspend inline fun <reified T> request(method: String, path: String, body: String? = null, headers: Map<String, String> = emptyMap(), crossinline decode: (String) -> T = { json.decodeFromString<T>(it) }): T {
         val url = "$baseURL$path"
         val needsBody = method in listOf("POST", "PUT", "PATCH")
@@ -259,8 +263,8 @@ class ApiClient(
             .method(method, requestBody)
             .header("Content-Type", "application/json")
             .apply {
-                header("X-Request-ID", java.util.UUID.randomUUID().toString())
-                if (method != "GET" && method != "HEAD") header("Idempotency-Key", "\"${java.util.UUID.randomUUID()}\"")
+                header("X-Request-ID", randomID())
+                if (method != "GET" && method != "HEAD") header("Idempotency-Key", "\"${randomID()}\"")
                 headers.forEach { (name, value) -> header(name, value) }
                 tokenProvider?.invoke()?.let { header("Authorization", "Bearer $it") }
             }
@@ -827,13 +831,19 @@ public final class ApiClient {
         self.urlSession = URLSession(configuration: .default)
     }
 
+    // 16 random bytes in unpadded base64url: 22 characters. The system generator is cryptographically secure.
+    private static func randomID() -> String {
+        let bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
+        return Data(bytes).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
     private func request<T: Decodable>(_ method: String, path: String, body: Data? = nil, headers: [String: String] = [:]) async throws -> T {
         var req = URLRequest(url: URL(string: baseURL + path)!)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-ID")
+        req.setValue(Self.randomID(), forHTTPHeaderField: "X-Request-ID")
         if method != "GET" && method != "HEAD" {
-            req.setValue("\"\(UUID().uuidString)\"", forHTTPHeaderField: "Idempotency-Key")
+            req.setValue("\"\(Self.randomID())\"", forHTTPHeaderField: "Idempotency-Key")
         }
         for (name, value) in headers {
             req.setValue(value, forHTTPHeaderField: name)
@@ -1733,8 +1743,9 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 	b.WriteString("export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;\n\n")
 	if hasRequest {
 		// getRandomValues, unlike randomUUID, also works outside secure contexts.
-		b.WriteString(`function randomID(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+		b.WriteString(`/** 16 random bytes in unpadded base64url: 22 characters. */
+function randomID(): string {
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 `)

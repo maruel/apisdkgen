@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -896,6 +897,12 @@ if (false) client.rawEvents("", handlers);
 	})
 }
 
+// requestIDRE and requestKeyRE match 16 random bytes in unpadded base64url, the key quoted.
+var (
+	requestIDRE  = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+	requestKeyRE = regexp.MustCompile(`^"[A-Za-z0-9_-]{22}"$`)
+)
+
 // testTypedQueryClients sends typed queries, nullable roots, and byte roots
 // from each generated client to one server that checks the encoded request.
 func testTypedQueryClients(t *testing.T) {
@@ -957,8 +964,12 @@ func testTypedQueryClients(t *testing.T) {
 					id, key := r.Header.Get("X-Request-ID"), r.Header.Get("Idempotency-Key")
 					write := r.Method != http.MethodGet
 					idsMu.Lock()
-					if id == "" || ids[id] || write != (key != "") || (write && (len(key) < 3 || key[0] != '"' || key[len(key)-1] != '"' || ids[key])) {
-						t.Errorf("%s %s: X-Request-ID %q, Idempotency-Key %q; want new IDs, the key on writes only", r.Method, r.URL.Path, id, key)
+					wantKey := regexp.MustCompile(`^$`)
+					if write {
+						wantKey = requestKeyRE
+					}
+					if !requestIDRE.MatchString(id) || ids[id] || !wantKey.MatchString(key) || (write && ids[key]) {
+						t.Errorf("%s %s: X-Request-ID %q, Idempotency-Key %q; want new 22-character base64url IDs, the key quoted and on writes only", r.Method, r.URL.Path, id, key)
 					}
 					ids[id], ids[key] = true, true
 					idsMu.Unlock()

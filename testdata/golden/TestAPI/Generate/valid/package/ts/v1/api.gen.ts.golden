@@ -24,8 +24,9 @@ export class APIError extends Error {
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** 16 random bytes in unpadded base64url: 22 characters. */
 function randomID(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function makeRequester(fetchFn: FetchFn) {
