@@ -18,6 +18,8 @@
 package apisdkgen
 
 import (
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -69,8 +71,7 @@ func (o *outputPaths) validate[C ~string](cfg *apispec.Config[C]) error {
 			return fmt.Errorf("routes[%d] (%q): %w", i, route.Name, err)
 		}
 		if route.Query != nil {
-			docs := docRegistry[C]{cfg: cfg}
-			fields, err := routeQueryFields(&docs, route)
+			fields, err := routeQueryFields(cfg, route)
 			if err == nil {
 				err = o.validateQueryFields(cfg, fields)
 			}
@@ -215,9 +216,8 @@ type Version struct {
 // The caller must not mutate maps, slices, or referenced values in config after
 // construction; Generate and Verify read that immutable specification each time.
 func NewVersion[C ~string](version, sourceDir string, config apispec.Config[C]) Version {
-	return Version{name: version, kotlinPackage: config.KotlinPackage, render: func(out outputPaths, sink *preparedOutput) error {
-		return generateVersion(version, sourceDir, out, config, sink)
-	}}
+	src := &versionSource[C]{name: version, sourceDir: sourceDir, config: config}
+	return Version{name: version, kotlinPackage: config.KotlinPackage, render: src.render}
 }
 
 // API describes a complete generated SDK package containing one or more versions.
@@ -391,7 +391,7 @@ func (api *API) prepare() (*preparedOutput, error) {
 			packages[version.kotlinPackage] = struct{}{}
 		}
 	}
-	out := &preparedOutput{files: map[string]string{}}
+	p := &preparedPackage{api: api, versions: versions, langs: langs, out: &preparedOutput{files: map[string]string{}}}
 	for _, version := range versions {
 		paths := outputPaths{
 			MarkdownFile: filepath.Join(api.outputDir, "API."+version.name+".md"),
@@ -406,29 +406,38 @@ func (api *API) prepare() (*preparedOutput, error) {
 		if slices.Contains(langs, Swift) {
 			paths.SwiftDir = filepath.Join(api.outputDir, "swift", "Sources", api.name+strings.ToUpper(version.name))
 		}
-		if err := version.render(paths, out); err != nil {
+		if err := version.render(paths, p.out); err != nil {
 			return nil, fmt.Errorf("version %s: %w", version.name, err)
 		}
 	}
-	if err := generateManifests(api, versions, langs, out); err != nil {
+	if err := p.generateManifests(); err != nil {
 		return nil, err
 	}
-	if err := api.checkCompatibility(versions, out); err != nil {
+	if err := p.checkCompatibility(); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return p.out, nil
 }
 
 func (api *API) openAPIFile(version string) string {
 	return filepath.Join(api.outputDir, "API."+version+".openapi.json")
 }
 
+// preparedPackage is the output of a package whose versions and languages
+// prepare validated, sorted by version name.
+type preparedPackage struct {
+	api      *API
+	versions []Version
+	langs    []Language
+	out      *preparedOutput
+}
+
 // checkCompatibility rejects breaking changes to each version whose OpenAPI
 // document the most recent tag reachable from HEAD contains. It parses the
 // prepared document rather than the emitter's value so that both sides of the
 // comparison read the same JSON semantics.
-func (api *API) checkCompatibility(versions []Version, out *preparedOutput) error {
-	base, err := findBaseline(api.outputDir)
+func (p *preparedPackage) checkCompatibility() error {
+	base, err := findBaseline(p.api.outputDir)
 	if errors.Is(err, errNoWorkTree) {
 		return nil
 	}
@@ -436,8 +445,8 @@ func (api *API) checkCompatibility(versions []Version, out *preparedOutput) erro
 		return err
 	}
 	var breaks []string
-	for _, version := range versions {
-		path := api.openAPIFile(version.name)
+	for _, version := range p.versions {
+		path := p.api.openAPIFile(version.name)
 		old, err := base.surface(path, parseSurface)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -445,7 +454,7 @@ func (api *API) checkCompatibility(versions []Version, out *preparedOutput) erro
 		if err != nil {
 			return fmt.Errorf("version %s: %w", version.name, err)
 		}
-		cur, err := parseSurface([]byte(out.files[path]))
+		cur, err := parseSurface([]byte(p.out.files[path]))
 		if err != nil {
 			return fmt.Errorf("version %s: %w", version.name, err)
 		}
@@ -457,6 +466,135 @@ func (api *API) checkCompatibility(versions []Version, out *preparedOutput) erro
 		return fmt.Errorf("breaking changes to versions released in %s; ship them as a new API version:\n%s", base.tag, strings.Join(breaks, "\n"))
 	}
 	return nil
+}
+
+// generateManifests writes the package manifest of each selected language.
+func (p *preparedPackage) generateManifests() error {
+	if slices.Contains(p.langs, TypeScript) {
+		if err := p.out.write(filepath.Join(p.api.outputDir, "ts", ".gitignore"), "/node_modules/\n"); err != nil {
+			return err
+		}
+		exports := make(map[string]string, len(p.versions))
+		for _, version := range p.versions {
+			exports["./"+version.name+"/*"] = "./" + version.name + "/*.ts"
+		}
+		pkg := typeScriptPackage{Name: strings.ToLower(p.api.name), Private: true, Type: "module", Exports: exports}
+		data, err := json.MarshalIndent(pkg, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := p.out.write(filepath.Join(p.api.outputDir, "ts", "package.json"), string(data)+"\n"); err != nil {
+			return err
+		}
+		if err := p.out.write(filepath.Join(p.api.outputDir, "ts", "tsconfig.json"), `{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "lib": ["ES2022", "DOM"]
+  },
+  "include": ["v*/*.ts"]
+}
+`); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(p.langs, Kotlin) {
+		var deps kotlinDependencies
+		if err := json.Unmarshal(kotlinDependencyData, &deps); err != nil {
+			return fmt.Errorf("kotlin dependency metadata: %w", err)
+		}
+		if err := p.out.write(filepath.Join(p.api.outputDir, "kotlin", ".gitignore"), "/.gradle/\n/.kotlin/\n/build/\n"); err != nil {
+			return err
+		}
+		if err := p.out.write(filepath.Join(p.api.outputDir, "kotlin", "settings.gradle.kts"), fmt.Sprintf(`// Code generated by apisdkgen. DO NOT EDIT.
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    plugins {
+        kotlin("jvm") version "%[1]s"
+        kotlin("plugin.serialization") version "%[1]s"
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+    }
+}
+
+rootProject.name = %[2]q
+`, deps.Kotlin, p.api.name)); err != nil {
+			return err
+		}
+		if err := p.out.write(filepath.Join(p.api.outputDir, "kotlin", "build.gradle.kts"), fmt.Sprintf(`// Code generated by apisdkgen. DO NOT EDIT.
+plugins {
+    `+"`java-library`"+`
+    kotlin("jvm")
+    kotlin("plugin.serialization")
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+dependencies {
+    api("com.squareup.okhttp3:okhttp:%[1]s")
+    implementation("com.squareup.okhttp3:okhttp-sse:%[1]s")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:%[2]s")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:%[3]s")
+}
+`, deps.OkHTTP, deps.Serialization, deps.Coroutines)); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(p.langs, Swift) {
+		if err := p.out.write(filepath.Join(p.api.outputDir, "swift", ".gitignore"), "/.build/\n/.swiftpm/\n"); err != nil {
+			return err
+		}
+		var b strings.Builder
+		b.WriteString("// swift-tools-version: 5.9\n// Code generated by apisdkgen. DO NOT EDIT.\nimport PackageDescription\n\nlet package = Package(\n")
+		fmt.Fprintf(&b, "    name: %q,\n", p.api.name)
+		b.WriteString("    platforms: [.macOS(.v13), .iOS(.v16)],\n    products: [\n")
+		for _, version := range p.versions {
+			name := p.api.name + strings.ToUpper(version.name)
+			fmt.Fprintf(&b, "        .library(name: %q, targets: [%q]),\n", name, name)
+		}
+		b.WriteString("    ],\n    targets: [\n")
+		for _, version := range p.versions {
+			name := p.api.name + strings.ToUpper(version.name)
+			fmt.Fprintf(&b, "        .target(name: %q),\n", name)
+		}
+		b.WriteString("    ]\n)\n")
+		if err := p.out.write(filepath.Join(p.api.outputDir, "swift", "Package.swift"), b.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// kotlinDependencyData pins the generated package and its compiler/runtime tests together.
+//
+//go:embed kotlin-dependencies.json
+var kotlinDependencyData []byte
+
+type kotlinDependencies struct {
+	Kotlin        string `json:"kotlin"`
+	OkHTTP        string `json:"okhttp"`
+	Okio          string `json:"okio"`
+	Coroutines    string `json:"coroutines"`
+	Serialization string `json:"serialization"`
+}
+
+type typeScriptPackage struct {
+	Name    string            `json:"name"`
+	Private bool              `json:"private"`
+	Type    string            `json:"type"`
+	Exports map[string]string `json:"exports"`
 }
 
 func validVersion(name string) bool {
@@ -609,27 +747,37 @@ func readOutput(path string, size int) ([]byte, error) {
 	return data, errors.Join(err, f.Close())
 }
 
-func generateVersion[C ~string](version, sourceDir string, output outputPaths, config apispec.Config[C], sink *preparedOutput) error {
-	if err := config.Validate(); err != nil {
+// versionSource is the specification of one API version and the Go source
+// directory that documents its types.
+type versionSource[C ~string] struct {
+	name      string
+	sourceDir string
+	config    apispec.Config[C]
+}
+
+// render validates the specification and writes the selected outputs of the
+// version.
+func (v *versionSource[C]) render(output outputPaths, sink *preparedOutput) error {
+	if err := v.config.Validate(); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
-	if err := output.validate(&config); err != nil {
+	if err := output.validate(&v.config); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
-	types, err := walkSDKTypes(&config, sdkSeedTypes(&config))
+	types, err := walkSDKTypes(&v.config, sdkSeedTypes(&v.config))
 	if err != nil {
 		return fmt.Errorf("loading docs: %w", err)
 	}
-	docs, err := loadDocsInDir(sourceDir, &config, types)
+	docs, err := loadDocsInDir(v.sourceDir, &v.config, types)
 	if err != nil {
 		return fmt.Errorf("loading docs: %w", err)
 	}
 
-	if err := validateSDKTypes(&config, docs.aliases, output); err != nil {
+	if err := docs.validateSDKTypes(output); err != nil {
 		return fmt.Errorf("invalid SDK types: %w", err)
 	}
 
-	for _, special := range config.SpecialTypes {
+	for _, special := range v.config.SpecialTypes {
 		name := special.Type.Name()
 		if output.TypeScriptDir != "" && special.TSSource != "" {
 			if err := sink.write(filepath.Join(output.TypeScriptDir, "custom."+name+".gen.ts"), "// Code generated by gen-api-sdk. DO NOT EDIT.\n"+strings.TrimRight(special.TSSource, "\r\n")+"\n"); err != nil {
@@ -637,7 +785,7 @@ func generateVersion[C ~string](version, sourceDir string, output outputPaths, c
 			}
 		}
 		if output.KotlinDir != "" && special.KotlinSource != "" {
-			if err := sink.write(filepath.Join(output.KotlinDir, "Custom"+name+".kt"), "// Code generated by gen-api-sdk. DO NOT EDIT.\npackage "+config.KotlinPackage+"\n\n"+strings.TrimRight(special.KotlinSource, "\r\n")+"\n"); err != nil {
+			if err := sink.write(filepath.Join(output.KotlinDir, "Custom"+name+".kt"), "// Code generated by gen-api-sdk. DO NOT EDIT.\npackage "+v.config.KotlinPackage+"\n\n"+strings.TrimRight(special.KotlinSource, "\r\n")+"\n"); err != nil {
 				return err
 			}
 		}
@@ -675,7 +823,11 @@ func generateVersion[C ~string](version, sourceDir string, output outputPaths, c
 		}
 	}
 	if output.OpenAPIFile != "" {
-		if err := generateOpenAPI(docs, output.OpenAPIFile, version, sink); err != nil {
+		doc, err := newOpenAPIDocument(docs)
+		if err == nil {
+			err = doc.write(output.OpenAPIFile, v.name, sink)
+		}
+		if err != nil {
 			return fmt.Errorf("OpenAPI document: %w", err)
 		}
 	}

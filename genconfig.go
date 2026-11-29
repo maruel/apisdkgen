@@ -166,48 +166,6 @@ func collectNamedContainers[C ~string](c *apispec.Config[C]) ([]reflect.Type, er
 	return slices.DeleteFunc(types, func(t reflect.Type) bool { return t.Kind() != reflect.Slice && t.Kind() != reflect.Map }), nil
 }
 
-// validateSDKTypes owns generated names and the selected targets' cycle policies.
-func validateSDKTypes[C ~string](c *apispec.Config[C], aliases []aliasInfo, out outputPaths) error {
-	if err := validateJSONWireFields(c); err != nil {
-		return err
-	}
-	if out.KotlinDir != "" || out.SwiftDir != "" {
-		for _, r := range c.Routes {
-			if !r.IsSSE {
-				continue
-			}
-			roots := []reflect.Type{r.Resp}
-			for _, event := range r.SSEEvents {
-				if event.Resp != nil {
-					roots = append(roots, event.Resp)
-				}
-			}
-			for _, root := range roots {
-				if root.Kind() == reflect.Pointer || root.Kind() == reflect.Slice || root.Kind() == reflect.Map {
-					return fmt.Errorf("nullable or byte-container SSE root %s is unsupported", root)
-				}
-			}
-		}
-	}
-	types, err := walkSDKTypes(c, sdkSeedTypes(c))
-	if err != nil {
-		return err
-	}
-	for _, special := range c.SpecialTypes {
-		if special.TSSource == "" && special.KotlinSource == "" && special.SwiftSource == "" {
-			continue
-		}
-		if (out.TypeScriptDir != "" && special.TSSource == "") || (out.KotlinDir != "" && special.KotlinSource == "") || (out.SwiftDir != "" && special.SwiftSource == "") {
-			return fmt.Errorf("custom source for %s is missing for a selected target", special.Type)
-		}
-		types = append(types, special.Type)
-	}
-	if err := validateSDKNames(c, aliases, types, out); err != nil {
-		return err
-	}
-	return validateSDKCycles(c, types, out)
-}
-
 // validateJSONWireFields rejects value-struct omitempty where Go always emits
 // the field. Query-only DTOs use independent query omission rules.
 func validateJSONWireFields[C ~string](c *apispec.Config[C]) error {
@@ -257,19 +215,69 @@ type customSymbolsTarget struct {
 	reserved map[string]struct{}
 }
 
-// validateSDKNames checks declaration identity and each selected output namespace.
-func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, types []reflect.Type, out outputPaths) error {
+// sdkTypeValidator checks the SDK types of one specification against the
+// policies of the selected outputs.
+type sdkTypeValidator[C ~string] struct {
+	d   *docRegistry[C]
+	out outputPaths
+	// types holds the reachable SDK types and the special types with custom
+	// source.
+	types []reflect.Type
+}
+
+// newSDKTypeValidator checks the JSON wire fields, SSE roots, and custom
+// sources of d, then collects the types that names and cycles check.
+func newSDKTypeValidator[C ~string](d *docRegistry[C], out outputPaths) (*sdkTypeValidator[C], error) {
+	if err := validateJSONWireFields(d.cfg); err != nil {
+		return nil, err
+	}
+	if out.KotlinDir != "" || out.SwiftDir != "" {
+		for _, r := range d.cfg.Routes {
+			if !r.IsSSE {
+				continue
+			}
+			roots := []reflect.Type{r.Resp}
+			for _, event := range r.SSEEvents {
+				if event.Resp != nil {
+					roots = append(roots, event.Resp)
+				}
+			}
+			for _, root := range roots {
+				if root.Kind() == reflect.Pointer || root.Kind() == reflect.Slice || root.Kind() == reflect.Map {
+					return nil, fmt.Errorf("nullable or byte-container SSE root %s is unsupported", root)
+				}
+			}
+		}
+	}
+	types, err := walkSDKTypes(d.cfg, sdkSeedTypes(d.cfg))
+	if err != nil {
+		return nil, err
+	}
+	for _, special := range d.cfg.SpecialTypes {
+		if special.TSSource == "" && special.KotlinSource == "" && special.SwiftSource == "" {
+			continue
+		}
+		if (out.TypeScriptDir != "" && special.TSSource == "") || (out.KotlinDir != "" && special.KotlinSource == "") || (out.SwiftDir != "" && special.SwiftSource == "") {
+			return nil, fmt.Errorf("custom source for %s is missing for a selected target", special.Type)
+		}
+		types = append(types, special.Type)
+	}
+	return &sdkTypeValidator[C]{d: d, out: out, types: types}, nil
+}
+
+// names checks declaration identity and each selected output namespace.
+func (v *sdkTypeValidator[C]) names() error {
 	aliasNames := map[string]struct{}{}
-	for _, a := range aliases {
+	for _, a := range v.d.aliases {
 		if !isIdentifier(a.name) {
 			return fmt.Errorf("invalid generated alias name %q", a.name)
 		}
 		aliasNames[a.name] = struct{}{}
 	}
 	names := map[string]reflect.Type{}
-	for _, t := range types {
+	for _, t := range v.types {
 		_, alias := aliasNames[t.Name()]
-		special := lookupSpecial(c, t)
+		special := lookupSpecial(v.d.cfg, t)
 		hasSource := special != nil && (special.TSSource != "" || special.KotlinSource != "" || special.SwiftSource != "")
 		if t.Kind() != reflect.Struct && t.Kind() != reflect.Slice && t.Kind() != reflect.Map && !alias && !hasSource {
 			continue
@@ -282,7 +290,7 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 		}
 		names[t.Name()] = t
 	}
-	for _, a := range aliases {
+	for _, a := range v.d.aliases {
 		if t, ok := names[a.name]; ok && t.Kind() != reflect.String {
 			return fmt.Errorf("generated type name %q is shared by %s and a string alias", a.name, t)
 		}
@@ -291,12 +299,12 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 		}
 	}
 	queryNames := map[string]reflect.Type{}
-	for _, r := range c.Routes {
+	for _, r := range v.d.cfg.Routes {
 		if r.Query == nil {
 			continue
 		}
 		name := r.Query.Name() + "Query"
-		if out.KotlinDir == "" && out.SwiftDir == "" {
+		if v.out.KotlinDir == "" && v.out.SwiftDir == "" {
 			continue
 		}
 		if prior, exists := names[name]; exists {
@@ -308,7 +316,7 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 		queryNames[name] = r.Query
 	}
 	tsImports := map[string]struct{}{}
-	for _, r := range c.Routes {
+	for _, r := range v.d.cfg.Routes {
 		tsImports[r.Resp.Name()] = struct{}{}
 		if r.Req != nil {
 			tsImports[r.Req.Name()] = struct{}{}
@@ -322,10 +330,10 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 			}
 		}
 	}
-	if len(c.Routes) > 0 {
-		tsImports[clientErrorModel(c).TypeName] = struct{}{}
+	if len(v.d.cfg.Routes) > 0 {
+		tsImports[clientErrorModel(v.d.cfg).TypeName] = struct{}{}
 	}
-	if len(c.ErrorCodes) > 0 {
+	if len(v.d.cfg.ErrorCodes) > 0 {
 		tsImports[reflect.TypeFor[C]().Name()] = struct{}{}
 	}
 
@@ -335,17 +343,17 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 			tsReserved[n] = struct{}{}
 		}
 	}
-	for i := range c.Routes {
-		if c.Routes[i].IsSSE {
-			n := routeTSSSEHandlersName(&c.Routes[i])
+	for i := range v.d.cfg.Routes {
+		if v.d.cfg.Routes[i].IsSSE {
+			n := routeTSSSEHandlersName(&v.d.cfg.Routes[i])
 			if _, ok := tsImports[n]; ok {
 				tsReserved[n] = struct{}{}
 			}
 		}
 	}
-	if out.TypeScriptDir != "" && hasSSERoutes(c) {
+	if v.out.TypeScriptDir != "" && hasSSERoutes(v.d.cfg) {
 		var seeds []reflect.Type
-		for _, r := range c.Routes {
+		for _, r := range v.d.cfg.Routes {
 			if r.IsSSE {
 				seeds = append(seeds, r.Resp)
 				for _, e := range r.SSEEvents {
@@ -355,12 +363,11 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 				}
 			}
 		}
-		needed, err := walkSDKTypes(c, seeds)
+		needed, err := walkSDKTypes(v.d.cfg, seeds)
 		if err != nil {
 			return err
 		}
-		docs := docRegistry[C]{cfg: c}
-		sseTypes, err := docs.discoverSSEStructs()
+		sseTypes, err := v.d.discoverSSEStructs()
 		if err != nil {
 			return err
 		}
@@ -370,7 +377,7 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 			}
 		}
 		for _, t := range needed {
-			special := lookupSpecial(c, t)
+			special := lookupSpecial(v.d.cfg, t)
 			if t.Kind() != reflect.Struct && (special == nil || special.TSSource == "") {
 				if _, ok := aliasNames[t.Name()]; !ok {
 					continue
@@ -383,9 +390,9 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 		}
 	}
 	validators := map[string]struct{}{}
-	for _, special := range c.SpecialTypes {
+	for _, special := range v.d.cfg.SpecialTypes {
 		name := special.TSValidator
-		if out.TypeScriptDir == "" || name == "" {
+		if v.out.TypeScriptDir == "" || name == "" {
 			continue
 		}
 		if _, ok := validators[name]; ok {
@@ -409,7 +416,7 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 		ktReserved[n] = struct{}{}
 	}
 	swReserved := map[string]struct{}{}
-	if hasTypedQueries(c) {
+	if hasTypedQueries(v.d.cfg) {
 		for _, n := range []string{"CoreFoundation", "Foundation", "Swift"} {
 			swReserved[n] = struct{}{}
 		}
@@ -428,17 +435,17 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 			swReserved[n] = struct{}{}
 		}
 	}
-	for _, a := range aliases {
+	for _, a := range v.d.aliases {
 		ktReserved[a.name+"Serializer"] = struct{}{}
 	}
-	if len(c.ErrorCodes) == 0 {
+	if len(v.d.cfg.ErrorCodes) == 0 {
 		ktReserved["ErrorCodes"] = struct{}{}
 		swReserved["ErrorCodes"] = struct{}{}
 	}
-	for _, special := range c.SpecialTypes {
+	for _, special := range v.d.cfg.SpecialTypes {
 		for _, target := range []customSymbolsTarget{
-			{"Kotlin", out.KotlinDir != "", special.KotlinSymbols, ktReserved},
-			{"Swift", out.SwiftDir != "", special.SwiftSymbols, swReserved},
+			{"Kotlin", v.out.KotlinDir != "", special.KotlinSymbols, ktReserved},
+			{"Swift", v.out.SwiftDir != "", special.SwiftSymbols, swReserved},
 		} {
 			if !target.enabled {
 				continue
@@ -461,55 +468,55 @@ func validateSDKNames[C ~string](c *apispec.Config[C], aliases []aliasInfo, type
 		}
 	}
 	tsValues := map[string]struct{}{}
-	for _, a := range aliases {
+	for _, a := range v.d.aliases {
 		members := map[string]struct{}{}
 		for _, value := range a.constants {
-			if !isIdentifier(value.name) && out.TypeScriptDir != "" {
+			if !isIdentifier(value.name) && v.out.TypeScriptDir != "" {
 				return fmt.Errorf("invalid TypeScript value name %q", value.name)
 			}
-			if out.TypeScriptDir != "" {
+			if v.out.TypeScriptDir != "" {
 				if _, ok := tsValues[value.name]; ok {
 					return fmt.Errorf("TypeScript value name %q is duplicated", value.name)
 				}
 				tsValues[value.name] = struct{}{}
 			}
 			member := a.shortName(value)
-			if !isIdentifier(member) && (out.KotlinDir != "" || out.SwiftDir != "") {
+			if !isIdentifier(member) && (v.out.KotlinDir != "" || v.out.SwiftDir != "") {
 				return fmt.Errorf("invalid native enum member %q", a.name+"."+member)
 			}
-			if out.KotlinDir != "" && member == "Other" {
+			if v.out.KotlinDir != "" && member == "Other" {
 				return fmt.Errorf("generated Kotlin enum member %q conflicts with a generated declaration", a.name+"."+member)
 			}
-			if _, ok := members[member]; ok && (out.KotlinDir != "" || out.SwiftDir != "") {
+			if _, ok := members[member]; ok && (v.out.KotlinDir != "" || v.out.SwiftDir != "") {
 				return fmt.Errorf("native enum member %q is duplicated", a.name+"."+member)
 			}
 			members[member] = struct{}{}
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(names)) {
-		if _, ok := tsReserved[n]; ok && out.TypeScriptDir != "" {
+		if _, ok := tsReserved[n]; ok && v.out.TypeScriptDir != "" {
 			return fmt.Errorf("TypeScript type name %q conflicts with a generated declaration", n)
 		}
-		if _, ok := ktReserved[n]; ok && out.KotlinDir != "" {
+		if _, ok := ktReserved[n]; ok && v.out.KotlinDir != "" {
 			return fmt.Errorf("generated Kotlin type name %q conflicts with a generated declaration", n)
 		}
-		if _, ok := swReserved[n]; ok && out.SwiftDir != "" {
+		if _, ok := swReserved[n]; ok && v.out.SwiftDir != "" {
 			return fmt.Errorf("generated Swift type name %q conflicts with a generated declaration", n)
 		}
 	}
 	return nil
 }
 
-// validateSDKCycles rejects only layouts that the selected native emitters cannot represent.
-func validateSDKCycles[C ~string](c *apispec.Config[C], types []reflect.Type, out outputPaths) error {
+// cycles rejects only layouts that the selected native emitters cannot represent.
+func (v *sdkTypeValidator[C]) cycles() error {
 	for _, target := range []string{"Kotlin", "Swift"} {
-		if target == "Kotlin" && out.KotlinDir == "" || target == "Swift" && out.SwiftDir == "" {
+		if target == "Kotlin" && v.out.KotlinDir == "" || target == "Swift" && v.out.SwiftDir == "" {
 			continue
 		}
 		state := map[reflect.Type]sdkVisitState{}
 		var aliasesWalk func(reflect.Type) error
 		aliasesWalk = func(t reflect.Type) error {
-			if lookupSpecial(c, t) != nil || t.Kind() == reflect.Struct {
+			if lookupSpecial(v.d.cfg, t) != nil || t.Kind() == reflect.Struct {
 				return nil
 			}
 			if state[t] == sdkVisitActive {
@@ -537,20 +544,20 @@ func validateSDKCycles[C ~string](c *apispec.Config[C], types []reflect.Type, ou
 			state[t] = sdkVisitComplete
 			return nil
 		}
-		for _, t := range types {
+		for _, t := range v.types {
 			if err := aliasesWalk(t); err != nil {
 				return err
 			}
 		}
 	}
-	if out.SwiftDir != "" {
+	if v.out.SwiftDir != "" {
 		state := map[reflect.Type]sdkVisitState{}
 		var inline func(reflect.Type) error
 		inline = func(t reflect.Type) error {
 			if t.Kind() == reflect.Pointer {
 				return inline(t.Elem())
 			}
-			if t.Kind() != reflect.Struct || !isSDKPkg(c, t.PkgPath()) || lookupSpecial(c, t) != nil {
+			if t.Kind() != reflect.Struct || !isSDKPkg(v.d.cfg, t.PkgPath()) || lookupSpecial(v.d.cfg, t) != nil {
 				return nil
 			}
 			if state[t] == sdkVisitActive {
@@ -560,7 +567,7 @@ func validateSDKCycles[C ~string](c *apispec.Config[C], types []reflect.Type, ou
 				return nil
 			}
 			state[t] = sdkVisitActive
-			fields, err := jsonFields(c, t)
+			fields, err := jsonFields(v.d.cfg, t)
 			if err != nil {
 				return err
 			}
@@ -572,7 +579,7 @@ func validateSDKCycles[C ~string](c *apispec.Config[C], types []reflect.Type, ou
 			state[t] = sdkVisitComplete
 			return nil
 		}
-		for _, t := range types {
+		for _, t := range v.types {
 			if err := inline(t); err != nil {
 				return err
 			}

@@ -11,6 +11,7 @@ import (
 	"go/doc/comment"
 	"html"
 	"maps"
+	"math"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -313,12 +314,11 @@ class ApiClient(
 		if r.IsSSE {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		fields, err := routeQueryFields(d, r)
+		w, err := newRouteQueryWriter(d, r, &b, extractPathParams(r.Path))
 		if err != nil {
 			return err
 		}
-		writeRouteKotlinJSONFunc(d, r, &b, params, fields)
+		w.writeKotlinJSONFunc()
 	}
 	b.WriteString("\n")
 
@@ -329,12 +329,11 @@ class ApiClient(
 		if !r.IsSSE {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		fields, err := routeQueryFields(d, r)
+		w, err := newRouteQueryWriter(d, r, &b, extractPathParams(r.Path))
 		if err != nil {
 			return err
 		}
-		writeRouteKotlinSSEFunc(r, &b, params, fields)
+		w.writeKotlinSSEFunc()
 	}
 	b.WriteString("\n")
 
@@ -498,8 +497,8 @@ class ApiClient(
 		if !r.IsSSE {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		writeRouteKotlinReconnectingFunc(r, &b, params)
+		w := &routeWriter{r: r, b: &b, params: extractPathParams(r.Path)}
+		w.writeKotlinReconnectingFunc()
 	}
 	b.WriteString("\n")
 
@@ -965,12 +964,11 @@ public final class ApiClient {
 		if r.IsSSE {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		fields, err := routeQueryFields(d, r)
+		w, err := newRouteQueryWriter(d, r, &b, extractPathParams(r.Path))
 		if err != nil {
 			return err
 		}
-		writeRouteSwiftJSONFunc(r, &b, params, fields)
+		w.writeSwiftJSONFunc()
 	}
 	b.WriteString("\n")
 
@@ -981,12 +979,11 @@ public final class ApiClient {
 		if !r.IsSSE {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		fields, err := routeQueryFields(d, r)
+		w, err := newRouteQueryWriter(d, r, &b, extractPathParams(r.Path))
 		if err != nil {
 			return err
 		}
-		writeRouteSwiftSSEFunc(r, &b, params, fields)
+		w.writeSwiftSSEFunc()
 	}
 	b.WriteString("\n")
 
@@ -997,12 +994,11 @@ public final class ApiClient {
 		if !r.IsSSE {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		fields, err := routeQueryFields(d, r)
+		w, err := newRouteQueryWriter(d, r, &b, extractPathParams(r.Path))
 		if err != nil {
 			return err
 		}
-		writeRouteSwiftReconnectingFunc(r, &b, params, fields)
+		w.writeSwiftReconnectingFunc()
 	}
 	b.WriteString("}\n")
 
@@ -1248,7 +1244,7 @@ func (d *docRegistry[C]) generateTSTypes(outDir string, out *preparedOutput) err
 
 	for _, a := range d.aliases {
 		b.WriteString("\n")
-		emitTSAlias(&b, a, a.name == d.errorCodeTypeName())
+		a.writeTS(&b, a.name == d.errorCodeTypeName())
 	}
 
 	// Named container declarations in graph order.
@@ -1721,7 +1717,9 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 	b.WriteString("\n")
 
 	for i := range d.cfg.Routes {
-		writeRouteTSSSEHandlers(&d.cfg.Routes[i], &b)
+		r := &d.cfg.Routes[i]
+		w := &routeWriter{r: r, b: &b, params: extractPathParams(r.Path)}
+		w.writeTSSSEHandlers()
 	}
 
 	// APIError class.
@@ -1803,15 +1801,14 @@ function randomID(): string {
 		if routeClientScope(d.cfg.ClientScopes, r.Path) != nil {
 			continue
 		}
-		params := extractPathParams(r.Path)
-		fields, err := routeQueryFields(d, r)
+		w, err := newRouteQueryWriter(d, r, &b, extractPathParams(r.Path))
 		if err != nil {
 			return err
 		}
 		if r.IsSSE {
-			writeRouteTSSSEMethod(r, &b, params, fields)
+			w.writeTSSSEMethod()
 		} else {
-			writeRouteTSJSONMethod(r, &b, params, fields)
+			w.writeTSJSONMethod()
 		}
 	}
 	for j := range d.cfg.ClientScopes {
@@ -1822,15 +1819,14 @@ function randomID(): string {
 			if routeClientScope(d.cfg.ClientScopes, r.Path) != scope {
 				continue
 			}
-			params := slices.DeleteFunc(extractPathParams(r.Path), func(p string) bool { return p == scope.Parameter })
-			fields, err := routeQueryFields(d, r)
+			w, err := newRouteQueryWriter(d, r, &b, slices.DeleteFunc(extractPathParams(r.Path), func(p string) bool { return p == scope.Parameter }))
 			if err != nil {
 				return err
 			}
 			if r.IsSSE {
-				writeRouteTSSSEMethod(r, &b, params, fields)
+				w.writeTSSSEMethod()
 			} else {
-				writeRouteTSJSONMethod(r, &b, params, fields)
+				w.writeTSJSONMethod()
 			}
 		}
 		b.WriteString("    }),\n")
@@ -1940,12 +1936,12 @@ func (d *docRegistry[C]) goTypeToKotlinValue(t reflect.Type, nullable bool) (str
 }
 
 // parseStructFields extracts kotlinField entries from a reflect.Type.
-func (d *docRegistry[C]) parseStructFields(t reflect.Type) ([]kotlinField, error) {
+func (d *docRegistry[C]) parseStructFields(t reflect.Type) (kotlinFields, error) {
 	selected, err := jsonFields(d.cfg, t)
 	if err != nil {
 		return nil, err
 	}
-	fields := make([]kotlinField, 0, len(selected))
+	fields := make(kotlinFields, 0, len(selected))
 	names := make(map[string]struct{}, len(selected))
 	for _, f := range selected {
 		sf := f.field
@@ -2033,14 +2029,14 @@ func (d *docRegistry[C]) emitKotlinStructVariant(b *strings.Builder, t reflect.T
 	}
 
 	// Compact single-line form for structs with ≤2 fields and no field metadata.
-	if len(fields) <= 2 && !fieldsNeedBlock(fields) {
+	if len(fields) <= 2 && !fields.needBlock() {
 		b.WriteString("@Serializable\n")
 		fmt.Fprintf(b, "data class %s(", name)
 		for i := range fields {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			writeFieldDecl(b, &fields[i])
+			fields[i].writeDecl(b)
 		}
 		b.WriteString(")\n")
 		return nil
@@ -2057,7 +2053,7 @@ func (d *docRegistry[C]) emitKotlinStructVariant(b *strings.Builder, t reflect.T
 		if f.serialName != "" {
 			fmt.Fprintf(b, "@SerialName(%s) ", kotlinStringLiteral(f.serialName))
 		}
-		writeFieldDecl(b, f)
+		f.writeDecl(b)
 		b.WriteString(",\n")
 	}
 	b.WriteString(")\n")
@@ -2272,7 +2268,7 @@ func (d *docRegistry[C]) generateMarkdownDoc(path string, out *preparedOutput) e
 			continue
 		}
 		seenQueries[r.Query] = struct{}{}
-		fields, err := routeQueryFields(d, &r)
+		fields, err := routeQueryFields(d.cfg, &r)
 		if err != nil {
 			return err
 		}
@@ -2880,6 +2876,317 @@ func (d *docRegistry[C]) generateSwift(outDir string, out *preparedOutput) error
 	return d.writeSwiftClient(outDir, out)
 }
 
+// definitions returns a schema for each named type in types and each
+// string enum, keyed by type name.
+func (d *docRegistry[C]) definitions(types []reflect.Type) (map[string]*jsonSchema, error) {
+	schemas := map[string]*jsonSchema{}
+	// The configured error-code enum may be declared outside the DTO graph.
+	for i := range d.aliases {
+		a := &d.aliases[i]
+		s := &jsonSchema{Type: "string", Description: d.typeDoc[a.name]}
+		var values []string
+		for _, c := range a.constants {
+			s.Enum = append(s.Enum, c.value)
+			if c.doc != "" {
+				values = append(values, "- `"+c.value+"`: "+strings.Join(strings.Fields(c.doc), " "))
+			}
+		}
+		if len(values) != 0 {
+			s.Description = strings.TrimLeft(s.Description+"\n\n"+strings.Join(values, "\n"), "\n")
+		}
+		schemas[a.name] = s
+	}
+	for _, t := range types {
+		var s *jsonSchema
+		switch {
+		case jsonByteSlice(t):
+			s = &jsonSchema{Type: "string", ContentEncoding: "base64"}
+		case t.Kind() == reflect.Slice:
+			items, err := d.schema(t.Elem(), true)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", t.Name(), err)
+			}
+			s = &jsonSchema{Type: "array", Items: items}
+		case t.Kind() == reflect.Map:
+			var err error
+			if s, err = d.mapSchema(t); err != nil {
+				return nil, fmt.Errorf("%s: %w", t.Name(), err)
+			}
+		case t.Kind() == reflect.Struct:
+			var err error
+			if s, err = d.structSchema(t); err != nil {
+				return nil, err
+			}
+		case t.Kind() == reflect.String:
+			if _, ok := schemas[t.Name()]; ok {
+				continue
+			}
+			s = &jsonSchema{Type: "string"}
+		default:
+			// Other named scalars are described inline by their kind.
+			continue
+		}
+		if s.Description == "" {
+			s.Description = d.typeDoc[t.Name()]
+		}
+		schemas[t.Name()] = s
+	}
+	return schemas, nil
+}
+
+// schema maps a Go type to a fresh schema following goTypeToDocValue:
+// nullable admits null for pointers, slices, and maps. In a JSON storage
+// schema, nullable marks a position that encoding/json reads null into: it
+// admits null unless a value has a SpecialTypes entry, whose UnmarshalJSON
+// receives the null; a pointer or an interface is set to nil without that
+// call. TOML has no null.
+func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, error) {
+	if nullable && d.storage == apispec.JSON {
+		if t.Kind() == reflect.Pointer {
+			inner, err := d.schema(t.Elem(), false)
+			if err != nil {
+				return nil, err
+			}
+			return inner.orNull(), nil
+		}
+		s, err := d.schema(t, false)
+		if err != nil {
+			return nil, err
+		}
+		// An empty schema already admits null.
+		if m := lookupSpecial(d.cfg, t); m != nil && (t.Kind() != reflect.Interface || isEmptyJSONObject(m.JSONSchema)) {
+			return s, nil
+		}
+		return s.orNull(), nil
+	}
+	nullable = nullable && d.storage == ""
+	if t.Kind() == reflect.Pointer {
+		inner, err := d.schema(t.Elem(), true)
+		if err != nil {
+			return nil, err
+		}
+		if nullable {
+			inner = inner.orNull()
+		}
+		return inner, nil
+	}
+	if nullable && (t.Kind() == reflect.Slice || t.Kind() == reflect.Map) {
+		inner, err := d.schema(t, false)
+		if err != nil {
+			return nil, err
+		}
+		return inner.orNull(), nil
+	}
+	if m := lookupSpecial(d.cfg, t); m != nil {
+		if m.JSONSchema == "" {
+			return &jsonSchema{Description: m.DocType}, nil
+		}
+		return &jsonSchema{raw: json.RawMessage(m.JSONSchema)}, nil
+	}
+	if t.Name() != "" && isSDKPkg(d.cfg, t.PkgPath()) {
+		switch t.Kind() {
+		case reflect.Slice, reflect.Map, reflect.String, reflect.Struct:
+			return &jsonSchema{Ref: d.schemaRef(t.Name())}, nil
+		default:
+			// Named scalars are described inline by their kind.
+		}
+	}
+	if jsonByteSlice(t) {
+		return &jsonSchema{Type: "string", ContentEncoding: "base64"}, nil
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return &jsonSchema{Type: "string"}, nil
+	case reflect.Int, reflect.Int64:
+		return &jsonSchema{Type: "integer", Format: "int64"}, nil
+	case reflect.Int32:
+		return &jsonSchema{Type: "integer", Format: "int32"}, nil
+	case reflect.Int8:
+		return &jsonSchema{Type: "integer", Minimum: new(math.MinInt8), Maximum: new(math.MaxInt8)}, nil
+	case reflect.Int16:
+		return &jsonSchema{Type: "integer", Minimum: new(math.MinInt16), Maximum: new(math.MaxInt16)}, nil
+	case reflect.Uint8:
+		return &jsonSchema{Type: "integer", Minimum: new(0), Maximum: new(math.MaxUint8)}, nil
+	case reflect.Uint16:
+		return &jsonSchema{Type: "integer", Minimum: new(0), Maximum: new(math.MaxUint16)}, nil
+	case reflect.Uint32:
+		return &jsonSchema{Type: "integer", Minimum: new(0), Maximum: new(math.MaxUint32)}, nil
+	case reflect.Uint, reflect.Uint64:
+		return &jsonSchema{Type: "integer", Minimum: new(0)}, nil
+	case reflect.Float32:
+		return &jsonSchema{Type: "number", Format: "float"}, nil
+	case reflect.Float64:
+		return &jsonSchema{Type: "number", Format: "double"}, nil
+	case reflect.Bool:
+		return &jsonSchema{Type: "boolean"}, nil
+	case reflect.Slice:
+		items, err := d.schema(t.Elem(), true)
+		if err != nil {
+			return nil, err
+		}
+		return &jsonSchema{Type: "array", Items: items}, nil
+	case reflect.Array:
+		items, err := d.schema(t.Elem(), true)
+		if err != nil {
+			return nil, err
+		}
+		return &jsonSchema{Type: "array", Items: items, MinItems: new(t.Len()), MaxItems: new(t.Len())}, nil
+	case reflect.Map:
+		return d.mapSchema(t)
+	case reflect.Struct:
+		// Clients name a struct outside SDKPackagePaths without declaring it.
+		return &jsonSchema{Description: "Undeclared Go type " + t.String() + "."}, nil
+	default:
+		return nil, fmt.Errorf("unhandled kind %s for %s", t.Kind(), t)
+	}
+}
+
+// mapSchema describes a map's values and, in a storage schema, its keys
+// unless they are plain strings: integers by their decimal form and size as
+// format, and a named string type or a SpecialTypes entry by its schema.
+func (d *docRegistry[C]) mapSchema(t reflect.Type) (*jsonSchema, error) {
+	values, err := d.schema(t.Elem(), true)
+	if err != nil {
+		return nil, err
+	}
+	s := &jsonSchema{Type: "object", AdditionalProperties: values}
+	if d.storage == "" {
+		return s, nil
+	}
+	k := t.Key()
+	if lookupSpecial(d.cfg, k) != nil || k.Kind() == reflect.String && k.PkgPath() != "" {
+		s.PropertyNames, err = d.schema(k, false)
+		return s, err
+	}
+	switch k.Kind() {
+	case reflect.Int, reflect.Int64:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: "int64", Pattern: "^-?[0-9]+$"}
+	case reflect.Int8, reflect.Int16, reflect.Int32:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: k.Kind().String(), Pattern: "^-?[0-9]+$"}
+	case reflect.Uint, reflect.Uint64:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: "uint64", Pattern: "^[0-9]+$"}
+	case reflect.Uint8, reflect.Uint16, reflect.Uint32:
+		s.PropertyNames = &jsonSchema{Type: "string", Format: k.Kind().String(), Pattern: "^[0-9]+$"}
+	case reflect.String:
+		// Any string is a valid key.
+	default:
+		return nil, fmt.Errorf("unsupported map key type %s", k)
+	}
+	return s, nil
+}
+
+func (d *docRegistry[C]) structSchema(t reflect.Type) (*jsonSchema, error) {
+	fields, err := schemaFields(d.cfg, d.storage, t)
+	if err != nil {
+		return nil, err
+	}
+	s := &jsonSchema{Type: "object", Description: d.typeDoc[t.Name()]}
+	for _, f := range fields {
+		prop, err := d.schema(f.field.Type, f.nullable)
+		if err != nil {
+			return nil, fmt.Errorf("%s.%s: %w", t.Name(), f.name, err)
+		}
+		if s.Properties == nil {
+			s.Properties = map[string]*jsonSchema{}
+		}
+		s.Properties[f.name] = prop.withDescription(d.fieldDoc[f.owner.Name()][f.field.Name])
+		if !f.optional {
+			s.Required = append(s.Required, f.name)
+		}
+	}
+	return s, nil
+}
+
+// rootSchema describes a JSON document root like routeJSONType: a root
+// that encodes as null admits null, and an array root is itself nullable.
+func (d *docRegistry[C]) rootSchema(t reflect.Type, array bool) (*jsonSchema, error) {
+	s, err := d.schema(t, false)
+	if err != nil {
+		return nil, err
+	}
+	if jsonNilable(t) {
+		s = s.orNull()
+	}
+	if array {
+		s = &jsonSchema{Type: []string{"array", "null"}, Items: s}
+	}
+	return s, nil
+}
+
+// eventSchema describes each parsed server-sent event. The primary
+// payload uses the default message event, whose event field is absent or
+// "message"; each named event requires its event field.
+func (d *docRegistry[C]) eventSchema(r *apispec.Route, primary *jsonSchema) (*jsonSchema, error) {
+	s := &jsonSchema{
+		Type: "object",
+		Properties: map[string]*jsonSchema{
+			"data":  {Type: "string"},
+			"event": {Type: "string"},
+			"id":    {Type: "string"},
+			"retry": {Type: "integer", Minimum: new(0)},
+		},
+		Required: []string{"data"},
+		OneOf: []*jsonSchema{{Properties: map[string]*jsonSchema{
+			"event": {Const: "message"},
+			"data":  {ContentMediaType: "application/json", ContentSchema: primary},
+		}}},
+	}
+	for _, e := range r.SSEEvents {
+		alt := &jsonSchema{Properties: map[string]*jsonSchema{"event": {Const: e.Name}}, Required: []string{"event"}}
+		if e.Resp != nil {
+			payload, err := d.rootSchema(e.Resp, false)
+			if err != nil {
+				return nil, fmt.Errorf("event %q: %w", e.Name, err)
+			}
+			alt.Properties["data"] = &jsonSchema{ContentMediaType: "application/json", ContentSchema: payload}
+		}
+		s.OneOf = append(s.OneOf, alt)
+	}
+	return s, nil
+}
+
+// validateSDKTypes owns generated names and the selected targets' cycle policies.
+func (d *docRegistry[C]) validateSDKTypes(out outputPaths) error {
+	v, err := newSDKTypeValidator(d, out)
+	if err != nil {
+		return err
+	}
+	if err := v.names(); err != nil {
+		return err
+	}
+	return v.cycles()
+}
+
+// kotlinRootBytesSerializer explicitly selects Go base64 serialization for
+// root byte containers, including nested containers.
+func (d *docRegistry[C]) kotlinRootBytesSerializer(t reflect.Type) (string, bool) {
+	if lookupSpecial(d.cfg, t) != nil {
+		return "", false
+	}
+	if t.Kind() == reflect.Pointer {
+		return d.kotlinRootBytesSerializer(t.Elem())
+	}
+	if jsonByteSlice(t) {
+		return "ByteStringSerializer.nullable", true
+	}
+	switch t.Kind() {
+	case reflect.Slice:
+		if inner, ok := d.kotlinRootBytesSerializer(t.Elem()); ok {
+			return "ListSerializer(" + inner + ").nullable", true
+		}
+	case reflect.Map:
+		if inner, ok := d.kotlinRootBytesSerializer(t.Elem()); ok {
+			key, err := d.goTypeToKotlin(t.Key())
+			if err != nil {
+				return "", false
+			}
+			return "MapSerializer(serializer<" + key + ">(), " + inner + ").nullable", true
+		}
+	default:
+	}
+	return "", false
+}
+
 type jsonField struct {
 	field reflect.StructField
 	owner reflect.Type
@@ -2893,23 +3200,23 @@ type jsonFieldCandidate struct {
 	tagged bool
 }
 
-type jsonFieldChoice struct {
-	index    int
-	conflict bool
-}
-
-// compareJSONFieldPriority orders candidates by encoding/json dominance.
-func compareJSONFieldPriority(a, b jsonFieldCandidate) int {
-	if n := cmp.Compare(len(a.index), len(b.index)); n != 0 {
+// comparePriority orders c before o by encoding/json dominance.
+func (c *jsonFieldCandidate) comparePriority(o *jsonFieldCandidate) int {
+	if n := cmp.Compare(len(c.index), len(o.index)); n != 0 {
 		return n
 	}
-	if a.tagged == b.tagged {
+	if c.tagged == o.tagged {
 		return 0
 	}
-	if a.tagged {
+	if c.tagged {
 		return -1
 	}
 	return 1
+}
+
+type jsonFieldChoice struct {
+	index    int
+	conflict bool
 }
 
 // jsonFields applies encoding/json's embedded-field name precedence. Embedded
@@ -2969,7 +3276,7 @@ func jsonFields[C ~string](cfg *apispec.Config[C], t reflect.Type) ([]jsonField,
 			best[field.name] = jsonFieldChoice{index: i}
 			continue
 		}
-		switch compareJSONFieldPriority(field, candidates[prior.index]) {
+		switch field.comparePriority(&candidates[prior.index]) {
 		case -1:
 			best[field.name] = jsonFieldChoice{index: i}
 		case 0:
@@ -2984,6 +3291,64 @@ func jsonFields[C ~string](cfg *apispec.Config[C], t reflect.Type) ([]jsonField,
 		}
 	}
 	return fields, nil
+}
+
+// routeQueryFields resolves query tags on the DTO's visible JSON fields.
+func routeQueryFields[C ~string](cfg *apispec.Config[C], r *apispec.Route) ([]queryField, error) {
+	if r.Query == nil {
+		return nil, nil
+	}
+	fields, err := jsonFields(cfg, r.Query)
+	if err != nil {
+		return nil, err
+	}
+	var walk func(reflect.Type, []int, []reflect.Type) error
+	walk = func(owner reflect.Type, parent []int, active []reflect.Type) error {
+		for sf := range owner.Fields() {
+			index := append(slices.Clone(parent), sf.Index...)
+			if name := sf.Tag.Get("query"); name != "" && name != "-" {
+				visible := slices.ContainsFunc(fields, func(f jsonField) bool { return slices.Equal(f.index, index) })
+				if !visible {
+					return fmt.Errorf("%s.%s: query field %q is not visible in JSON", owner, sf.Name, name)
+				}
+			}
+			base := sf.Type
+			if base.Kind() == reflect.Pointer {
+				base = base.Elem()
+			}
+			jsonName, _ := parseJSONTag(sf.Tag.Get("json"))
+			if sf.Anonymous && base.Kind() == reflect.Struct && (jsonName == "" || sf.Tag.Get("json") == "-") && !slices.Contains(active, base) {
+				if err := walk(base, index, append(slices.Clone(active), base)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(r.Query, nil, []reflect.Type{r.Query}); err != nil {
+		return nil, err
+	}
+	var result []queryField
+	var names []string
+	for _, f := range fields {
+		name := f.field.Tag.Get("query")
+		if name == "" || name == "-" {
+			continue
+		}
+		if !isIdentifier(name) || slices.Contains(names, name) {
+			return nil, fmt.Errorf("invalid or duplicate query field %q", name)
+		}
+		names = append(names, name)
+		jsonName, _ := parseJSONTag(f.field.Tag.Get("json"))
+		if jsonName == "" {
+			jsonName = f.field.Name
+		}
+		result = append(result, queryField{name, jsonName, f.field, f.owner})
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("query type %s has no query-tagged JSON fields", r.Query)
+	}
+	return result, nil
 }
 
 // schemaField is a struct field as a format encodes it.
@@ -3014,7 +3379,7 @@ func schemaFields[C ~string](cfg *apispec.Config[C], format apispec.Format, t re
 		}
 		omittable := jsonOmittable(f.field.Type, opts)
 		// The reader of a storage field accepts null as described by
-		// openAPISchema, whatever the writer emits.
+		// docRegistry.schema, whatever the writer emits.
 		nullable := format != "" || !omittable || jsonThreeState(cfg, f.field.Type, opts)
 		out[i] = schemaField{field: f.field, owner: f.owner, name: name, optional: omittable || format != "", nullable: nullable}
 	}
@@ -3082,34 +3447,6 @@ func parseJSONTag(tag string) (name string, opts []string) {
 	return name, strings.Split(rest, ",")
 }
 
-// writeFieldDecl writes a single "val name: Type" (with optional "? = null").
-func writeFieldDecl(b *strings.Builder, f *kotlinField) {
-	if f.optional {
-		b.WriteString("@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) ")
-	}
-	if f.presence {
-		fmt.Fprintf(b, "val %s: JSONPresence<%s> = JSONPresence.Missing", f.ktName, f.ktType)
-		return
-	}
-	fmt.Fprintf(b, "val %s: %s", f.ktName, f.ktType)
-	if f.nullable {
-		b.WriteString("?")
-	}
-	if f.optional {
-		b.WriteString(" = null")
-	}
-}
-
-// fieldsNeedBlock returns true if any field requires its own line.
-func fieldsNeedBlock(fields []kotlinField) bool {
-	for _, f := range fields {
-		if f.serialName != "" || f.doc != "" || f.presence {
-			return true
-		}
-	}
-	return false
-}
-
 // docGroupRoutes groups routes by categoryName(), preserving first-seen order.
 func docGroupRoutes(routes []apispec.Route) []docRouteGroup {
 	seen := map[string]int{} // category name → index in result
@@ -3173,38 +3510,40 @@ type kotlinField struct {
 	doc        string // Go field documentation comment.
 }
 
+// writeDecl writes a single "val name: Type" (with optional "? = null").
+func (f *kotlinField) writeDecl(b *strings.Builder) {
+	if f.optional {
+		b.WriteString("@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) ")
+	}
+	if f.presence {
+		fmt.Fprintf(b, "val %s: JSONPresence<%s> = JSONPresence.Missing", f.ktName, f.ktType)
+		return
+	}
+	fmt.Fprintf(b, "val %s: %s", f.ktName, f.ktType)
+	if f.nullable {
+		b.WriteString("?")
+	}
+	if f.optional {
+		b.WriteString(" = null")
+	}
+}
+
+// kotlinFields are the Kotlin properties of one struct, in declaration order.
+type kotlinFields []kotlinField
+
+// needBlock reports whether any field requires its own line.
+func (fs kotlinFields) needBlock() bool {
+	for _, f := range fs {
+		if f.serialName != "" || f.doc != "" || f.presence {
+			return true
+		}
+	}
+	return false
+}
+
 type docRouteGroup struct {
 	name   string
 	routes []apispec.Route
-}
-
-// emitTSAlias writes a type alias with its const values.
-func emitTSAlias(b *strings.Builder, a aliasInfo, open bool) {
-	if len(a.constants) > 0 {
-		// Emit union type for exhaustiveness checking.
-		fmt.Fprintf(b, "export type %s =\n", a.name)
-		for i, c := range a.constants {
-			if i > 0 {
-				b.WriteString("\n")
-			}
-			fmt.Fprintf(b, "  | %q", c.value)
-		}
-		if open {
-			b.WriteString("\n  | (string & {});\n")
-		} else {
-			b.WriteString(";\n")
-		}
-	} else {
-		fmt.Fprintf(b, "export type %s = string;\n", a.name)
-	}
-	if len(a.constants) > 0 {
-		b.WriteString("/**\n")
-		b.WriteString(" * Supported values.\n")
-		b.WriteString(" */\n")
-	}
-	for _, c := range a.constants {
-		fmt.Fprintf(b, "export const %s = %q;\n", c.name, c.value)
-	}
 }
 
 // sdkType wraps a reflect.Type with an optional section comment that

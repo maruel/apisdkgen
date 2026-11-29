@@ -121,7 +121,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			out = append(out, name+": removed")
 			continue
 		}
-		out = appendChanged(out, name+": request", o.request, n.request)
+		out = o.request.appendChange(out, name+": request", &n.request)
 		for _, pk := range slices.Sorted(maps.Keys(o.params)) {
 			op := o.params[pk]
 			what := fmt.Sprintf("%s: %s parameter %q", name, op.in, op.name)
@@ -133,24 +133,25 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			if !op.required && np.required {
 				out = append(out, what+" became required")
 			}
-			out = appendChanged(out, what+" type", op.schema, np.schema)
+			out = op.schema.appendChange(out, what+" type", &np.schema)
 		}
 		for _, pk := range slices.Sorted(maps.Keys(n.params)) {
 			if np := n.params[pk]; np.required && o.params[pk] == nil {
 				out = append(out, fmt.Sprintf("%s: required %s parameter %q added", name, np.in, np.name))
 			}
 		}
-		out = appendChanged(out, name+": response", o.response, n.response)
+		out = o.response.appendChange(out, name+": response", &n.response)
 		if o.sse != n.sse {
 			out = append(out, fmt.Sprintf("%s: SSE changed from %q to %q", name, strconv.FormatBool(o.sse), strconv.FormatBool(n.sse)))
 		}
 		for _, ev := range slices.Sorted(maps.Keys(o.events)) {
-			np, ok := n.events[ev]
+			oe := o.events[ev]
+			ne, ok := n.events[ev]
 			if !ok {
 				out = append(out, fmt.Sprintf("%s: event %q removed", name, ev))
 				continue
 			}
-			out = appendChanged(out, fmt.Sprintf("%s: event %q type", name, ev), o.events[ev], np)
+			out = oe.appendChange(out, fmt.Sprintf("%s: event %q type", name, ev), &ne)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.types)) {
@@ -164,7 +165,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			out = append(out, fmt.Sprintf("%s: kind changed from %q to %q", key, o.kind, n.kind))
 			continue
 		}
-		out = appendChanged(out, key+": type", o.definition, n.definition)
+		out = o.definition.appendChange(out, key+": type", &n.definition)
 		for _, v := range o.values {
 			if !slices.Contains(n.values, v) {
 				out = append(out, fmt.Sprintf("%s: value %s removed", key, v))
@@ -312,6 +313,9 @@ func (f *fieldShape) label() string {
 	return f.schema.label
 }
 
+// noSchema is the shape of an absent request body, response, or event payload.
+var noSchema = schemaShape{label: "none"}
+
 // schemaShape is a normalized schema: its canonical JSON compares, and its
 // label names it in messages.
 type schemaShape struct {
@@ -319,18 +323,17 @@ type schemaShape struct {
 	label     string
 }
 
-// noSchema is the shape of an absent request body, response, or event payload.
-var noSchema = schemaShape{label: "none"}
-
 func newSchemaShape(canonical any) schemaShape {
 	return schemaShape{canonical: canonicalJSON(canonical), label: schemaLabel(canonical)}
 }
 
-func appendChanged(out []string, what string, old, cur schemaShape) []string {
-	if old.canonical == cur.canonical {
+// appendChange appends to out that what changed from s to cur, unless both
+// have the same canonical form.
+func (s *schemaShape) appendChange(out []string, what string, cur *schemaShape) []string {
+	if s.canonical == cur.canonical {
 		return out
 	}
-	return append(out, fmt.Sprintf("%s changed from %s to %s", what, quoteLabel(old.label), quoteLabel(cur.label)))
+	return append(out, fmt.Sprintf("%s changed from %s to %s", what, quoteLabel(s.label), quoteLabel(cur.label)))
 }
 
 // quoteLabel quotes a schema label unless it is JSON, which stays readable.
@@ -591,19 +594,19 @@ func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (*routeS
 		}
 		schema := newSchemaShape(canonicalSchema(p.Schema))
 		if p.Content != nil {
-			schema = contentShape(p.Content)
+			schema = p.Content.shape()
 		}
 		r.params[p.In+" "+p.Name] = &paramShape{in: p.In, name: p.Name, required: p.Required, schema: schema}
 		req = append(req, p.Schema)
-		req = appendContentSchemas(req, p.Content)
+		req = p.Content.appendSchemas(req)
 	}
 	if op.RequestBody != nil {
 		body, err := resolveRef(doc.Components.RequestBodies, op.RequestBody, "requestBodies")
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		r.request = contentShape(body.Content)
-		req = appendContentSchemas(req, body.Content)
+		r.request = body.Content.shape()
+		req = body.Content.appendSchemas(req)
 	}
 	// The success response is the lowest 2xx status, then the 2XX range.
 	var success *oasResponse
@@ -615,7 +618,7 @@ func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (*routeS
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("response %s: %w", status, err)
 		}
-		resp = appendContentSchemas(resp, res.Content)
+		resp = res.Content.appendSchemas(resp)
 		if success == nil && strings.HasPrefix(status, "2") {
 			success = res
 		}
@@ -630,7 +633,7 @@ func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (*routeS
 			delete(r.events, "message")
 		}
 	} else {
-		r.response = contentShape(success.Content)
+		r.response = success.Content.shape()
 	}
 	return r, req, resp, nil
 }
@@ -665,36 +668,6 @@ func sseEvents(item any) map[string]schemaShape {
 		events[name] = payload
 	}
 	return events
-}
-
-// contentShape describes a Content Object: the schema of a lone JSON media
-// type, otherwise every media type's schema and item schema.
-func contentShape(content map[string]*oasMediaType) schemaShape {
-	if len(content) == 0 {
-		return noSchema
-	}
-	if j := content["application/json"]; j != nil && len(content) == 1 && j.ItemSchema == nil {
-		return newSchemaShape(canonicalSchema(j.Schema))
-	}
-	all := make(map[string]any, len(content))
-	for mt, m := range content {
-		e := map[string]any{}
-		if m.Schema != nil {
-			e["schema"] = canonicalSchema(m.Schema)
-		}
-		if m.ItemSchema != nil {
-			e["itemSchema"] = canonicalSchema(m.ItemSchema)
-		}
-		all[strings.ToLower(mt)] = e
-	}
-	return newSchemaShape(all)
-}
-
-func appendContentSchemas(out []any, content map[string]*oasMediaType) []any {
-	for _, m := range content {
-		out = append(out, m.Schema, m.ItemSchema)
-	}
-	return out
 }
 
 // oasPathItem holds the operations of one path.
@@ -755,28 +728,62 @@ func (r *oasReference) reference() string { return r.Ref }
 type oasParameter struct {
 	oasReference
 
-	Name     string                   `json:"name"`
-	In       string                   `json:"in"`
-	Required bool                     `json:"required"`
-	Schema   any                      `json:"schema"`
-	Content  map[string]*oasMediaType `json:"content"`
+	Name     string     `json:"name"`
+	In       string     `json:"in"`
+	Required bool       `json:"required"`
+	Schema   any        `json:"schema"`
+	Content  oasContent `json:"content"`
 }
 
 type oasRequestBody struct {
 	oasReference
 
-	Content map[string]*oasMediaType `json:"content"`
+	Content oasContent `json:"content"`
 }
 
 type oasResponse struct {
 	oasReference
 
-	Content map[string]*oasMediaType `json:"content"`
+	Content oasContent `json:"content"`
 }
 
 type oasMediaType struct {
 	Schema     any `json:"schema"`
 	ItemSchema any `json:"itemSchema"`
+}
+
+// oasContent is a Content Object, keyed by media type.
+type oasContent map[string]*oasMediaType
+
+// shape describes c: the schema of a lone JSON media type, otherwise every
+// media type's schema and item schema.
+func (c oasContent) shape() schemaShape {
+	if len(c) == 0 {
+		return noSchema
+	}
+	if j := c["application/json"]; j != nil && len(c) == 1 && j.ItemSchema == nil {
+		return newSchemaShape(canonicalSchema(j.Schema))
+	}
+	all := make(map[string]any, len(c))
+	for mt, m := range c {
+		e := map[string]any{}
+		if m.Schema != nil {
+			e["schema"] = canonicalSchema(m.Schema)
+		}
+		if m.ItemSchema != nil {
+			e["itemSchema"] = canonicalSchema(m.ItemSchema)
+		}
+		all[strings.ToLower(mt)] = e
+	}
+	return newSchemaShape(all)
+}
+
+// appendSchemas appends the schema and item schema of each media type in c.
+func (c oasContent) appendSchemas(out []any) []any {
+	for _, m := range c {
+		out = append(out, m.Schema, m.ItemSchema)
+	}
+	return out
 }
 
 // resolveRef follows Reference Objects to components of kind, such as

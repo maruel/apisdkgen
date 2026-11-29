@@ -494,7 +494,36 @@ type aliasInfo struct {
 
 // shortName returns the const name with the type prefix stripped
 // (e.g. "HarnessClaude" → "Claude"). Used for Kotlin/Swift.
-func (a aliasInfo) shortName(c aliasConstant) string { return strings.TrimPrefix(c.name, a.name) }
+func (a *aliasInfo) shortName(c aliasConstant) string { return strings.TrimPrefix(c.name, a.name) }
+
+// writeTS writes a type alias with its const values.
+func (a *aliasInfo) writeTS(b *strings.Builder, open bool) {
+	if len(a.constants) > 0 {
+		// Emit union type for exhaustiveness checking.
+		fmt.Fprintf(b, "export type %s =\n", a.name)
+		for i, c := range a.constants {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			fmt.Fprintf(b, "  | %q", c.value)
+		}
+		if open {
+			b.WriteString("\n  | (string & {});\n")
+		} else {
+			b.WriteString(";\n")
+		}
+	} else {
+		fmt.Fprintf(b, "export type %s = string;\n", a.name)
+	}
+	if len(a.constants) > 0 {
+		b.WriteString("/**\n")
+		b.WriteString(" * Supported values.\n")
+		b.WriteString(" */\n")
+	}
+	for _, c := range a.constants {
+		fmt.Fprintf(b, "export const %s = %q;\n", c.name, c.value)
+	}
+}
 
 // aliasConstant is a single enum value for a string type alias.
 type aliasConstant struct {

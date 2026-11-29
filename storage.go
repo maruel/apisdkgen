@@ -122,7 +122,7 @@ func (s *StorageSchema) prepare() (string, error) {
 // package counts as an SDK package, so every named type gets a definition.
 func (s *StorageSchema) render() (string, error) {
 	cfg := &apispec.Config[string]{SDKPackagePaths: storagePackages(s.spec.Types), SpecialTypes: s.spec.SpecialTypes}
-	types, err := walkStorageTypes(cfg, s.spec.Format, s.spec.Types)
+	types, err := s.walkTypes(cfg)
 	if err != nil {
 		return "", err
 	}
@@ -131,7 +131,7 @@ func (s *StorageSchema) render() (string, error) {
 		return "", fmt.Errorf("loading docs: %w", err)
 	}
 	docs.storage = s.spec.Format
-	defs, err := schemaDefinitions(docs, types)
+	defs, err := docs.definitions(types)
 	if err != nil {
 		return "", err
 	}
@@ -143,6 +143,75 @@ func (s *StorageSchema) render() (string, error) {
 		return "", err
 	}
 	return b.String(), nil
+}
+
+// walkTypes returns each named type that the spec's format reads from its
+// roots, stopping at SpecialTypes entries. A type whose custom codec the format
+// would call, an interface, and an anonymous struct need an entry instead.
+func (s *StorageSchema) walkTypes(cfg *apispec.Config[string]) ([]reflect.Type, error) {
+	seen := map[reflect.Type]struct{}{}
+	names := map[string]reflect.Type{}
+	var order []reflect.Type
+	var walk func(reflect.Type) error
+	walk = func(t reflect.Type) error {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if _, ok := seen[t]; ok || lookupSpecial(cfg, t) != nil {
+			return nil
+		}
+		seen[t] = struct{}{}
+		if customCodec(s.spec.Format, t) {
+			return fmt.Errorf("%s has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes", t)
+		}
+		if s.spec.Format == apispec.TOML && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
+			return fmt.Errorf("byte slice %s has no TOML form; give it a JSONSchema in SpecialTypes", t)
+		}
+		switch t.Kind() {
+		case reflect.Interface:
+			return fmt.Errorf("interface type %s needs a JSONSchema in SpecialTypes", t)
+		case reflect.Struct:
+			if t.Name() == "" {
+				return fmt.Errorf("anonymous struct %s needs a named type or a JSONSchema in SpecialTypes", t)
+			}
+			fields, err := schemaFields(cfg, s.spec.Format, t)
+			if err != nil {
+				return err
+			}
+			for _, f := range fields {
+				if err := walk(f.field.Type); err != nil {
+					return fmt.Errorf("%s.%s: %w", t.Name(), f.field.Name, err)
+				}
+			}
+		case reflect.Array, reflect.Slice:
+			if err := walk(t.Elem()); err != nil {
+				return err
+			}
+		case reflect.Map:
+			if err := walk(t.Key()); err != nil {
+				return err
+			}
+			if err := walk(t.Elem()); err != nil {
+				return err
+			}
+		default:
+			// Scalars hold no other type.
+		}
+		if t.Name() != "" && t.PkgPath() != "" {
+			if prior, ok := names[t.Name()]; ok {
+				return fmt.Errorf("type name %q is shared by %s and %s", t.Name(), prior, t)
+			}
+			names[t.Name()] = t
+			order = append(order, t)
+		}
+		return nil
+	}
+	for _, t := range s.spec.Types {
+		if err := walk(t); err != nil {
+			return nil, err
+		}
+	}
+	return order, nil
 }
 
 // storagePackages returns the package of every named type reachable from
@@ -178,75 +247,6 @@ func storagePackages(roots []reflect.Type) map[string]struct{} {
 		walk(t)
 	}
 	return pkgs
-}
-
-// walkStorageTypes returns each named type that format reads from roots,
-// stopping at SpecialTypes entries. A type whose custom codec format would
-// call, an interface, and an anonymous struct need an entry instead.
-func walkStorageTypes(cfg *apispec.Config[string], format apispec.Format, roots []reflect.Type) ([]reflect.Type, error) {
-	seen := map[reflect.Type]struct{}{}
-	names := map[string]reflect.Type{}
-	var order []reflect.Type
-	var walk func(reflect.Type) error
-	walk = func(t reflect.Type) error {
-		for t.Kind() == reflect.Pointer {
-			t = t.Elem()
-		}
-		if _, ok := seen[t]; ok || lookupSpecial(cfg, t) != nil {
-			return nil
-		}
-		seen[t] = struct{}{}
-		if customCodec(format, t) {
-			return fmt.Errorf("%s has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes", t)
-		}
-		if format == apispec.TOML && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
-			return fmt.Errorf("byte slice %s has no TOML form; give it a JSONSchema in SpecialTypes", t)
-		}
-		switch t.Kind() {
-		case reflect.Interface:
-			return fmt.Errorf("interface type %s needs a JSONSchema in SpecialTypes", t)
-		case reflect.Struct:
-			if t.Name() == "" {
-				return fmt.Errorf("anonymous struct %s needs a named type or a JSONSchema in SpecialTypes", t)
-			}
-			fields, err := schemaFields(cfg, format, t)
-			if err != nil {
-				return err
-			}
-			for _, f := range fields {
-				if err := walk(f.field.Type); err != nil {
-					return fmt.Errorf("%s.%s: %w", t.Name(), f.field.Name, err)
-				}
-			}
-		case reflect.Array, reflect.Slice:
-			if err := walk(t.Elem()); err != nil {
-				return err
-			}
-		case reflect.Map:
-			if err := walk(t.Key()); err != nil {
-				return err
-			}
-			if err := walk(t.Elem()); err != nil {
-				return err
-			}
-		default:
-			// Scalars hold no other type.
-		}
-		if t.Name() != "" && t.PkgPath() != "" {
-			if prior, ok := names[t.Name()]; ok {
-				return fmt.Errorf("type name %q is shared by %s and %s", t.Name(), prior, t)
-			}
-			names[t.Name()] = t
-			order = append(order, t)
-		}
-		return nil
-	}
-	for _, t := range roots {
-		if err := walk(t); err != nil {
-			return nil, err
-		}
-	}
-	return order, nil
 }
 
 // customCodec reports whether format encodes or decodes t, or a pointer to t,
