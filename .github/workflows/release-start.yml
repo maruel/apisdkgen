@@ -1,0 +1,45 @@
+# Publish the Go module after the reviewed commit passes push CI.
+name: Release
+run-name: Release ${{ inputs.version }} at ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical Go module version (for example v0.4.1)
+        required: true
+        type: string
+      commit:
+        description: Full SHA of the reviewed default-branch tip
+        required: true
+        type: string
+
+concurrency:
+  group: release-start-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  COMMIT: ${{ inputs.commit }}
+
+jobs:
+  publish:
+    if: github.repository == 'maruel/apisdkgen' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check push CI and publish the module
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          go tool release
+          publish-module "$VERSION" --commit "$COMMIT" --require-ci ci.yml
