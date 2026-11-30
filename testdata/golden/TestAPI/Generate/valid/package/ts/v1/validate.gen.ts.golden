@@ -4,7 +4,7 @@
 // Each validator checks structural correctness at runtime and throws
 // TypeError on mismatch. Unknown kinds pass through for forward compat.
 
-import type { ISOTimestamp, testOpenAPIBase, testOpenAPIItem, testOpenAPIState } from "./types.gen";
+import type { testOpenAPIBase, testOpenAPIItem, testOpenAPIState } from "./types.gen";
 
 // ---- helpers ----
 
@@ -58,6 +58,11 @@ function validateRecord<T>(v: ValidatorInput, path: string, valValidator: ValueV
   return result;
 }
 
+/** Reads Go apitime.Time seconds since the Unix epoch, rounded to the millisecond. */
+function asTime(v: ValidatorInput, path: string): Date {
+  return new Date(Math.round(asNumber(v, path) * 1000));
+}
+
 export function validatetestOpenAPIBase(raw: ValidatorInput): testOpenAPIBase {
   const obj = asObject(raw, "testOpenAPIBase");
   if (!Object.prototype.hasOwnProperty.call(obj, "id")) throw new TypeError("missing required field: testOpenAPIBase.id");
@@ -74,6 +79,8 @@ export function validatetestOpenAPIItem(raw: ValidatorInput): testOpenAPIItem {
   if (!Object.prototype.hasOwnProperty.call(obj, "ratio")) throw new TypeError("missing required field: testOpenAPIItem.ratio");
   if (!Object.prototype.hasOwnProperty.call(obj, "tags")) throw new TypeError("missing required field: testOpenAPIItem.tags");
   if (!Object.prototype.hasOwnProperty.call(obj, "updated")) throw new TypeError("missing required field: testOpenAPIItem.updated");
+  if (!Object.prototype.hasOwnProperty.call(obj, "expires")) throw new TypeError("missing required field: testOpenAPIItem.expires");
+  if (!Object.prototype.hasOwnProperty.call(obj, "history")) throw new TypeError("missing required field: testOpenAPIItem.history");
   if (!Object.prototype.hasOwnProperty.call(obj, "note")) throw new TypeError("missing required field: testOpenAPIItem.note");
   if (!Object.prototype.hasOwnProperty.call(obj, "children")) throw new TypeError("missing required field: testOpenAPIItem.children");
   if (!Object.prototype.hasOwnProperty.call(obj, "ranks")) throw new TypeError("missing required field: testOpenAPIItem.ranks");
@@ -85,17 +92,20 @@ export function validatetestOpenAPIItem(raw: ValidatorInput): testOpenAPIItem {
     count: asNumber(obj["count"], "testOpenAPIItem.count"),
     ...(Object.prototype.hasOwnProperty.call(obj, "size") ? { size: asNumber(obj["size"], "testOpenAPIItem.size") } : {}),
     ratio: asNumber(obj["ratio"], "testOpenAPIItem.ratio"),
-    tags: (obj["tags"] === null ? null : validateArray(obj["tags"], "testOpenAPIItem.tags", (v) => asString(v, "testOpenAPIItem.tags[element]"))),
+    tags: validateArray(obj["tags"], "testOpenAPIItem.tags", (v) => asString(v, "testOpenAPIItem.tags[element]")),
     ...(Object.prototype.hasOwnProperty.call(obj, "labels") ? { labels: validateRecord(obj["labels"], "testOpenAPIItem.labels", (v) => asString(v, "testOpenAPIItem.labels[element]")) } : {}),
     ...(Object.prototype.hasOwnProperty.call(obj, "origin") ? { origin: validatetestOpenAPIBase(obj["origin"]) } : {}),
     ...(Object.prototype.hasOwnProperty.call(obj, "blob") ? { blob: asString(obj["blob"], "testOpenAPIItem.blob") } : {}),
     ...(Object.prototype.hasOwnProperty.call(obj, "meta") ? { meta: (obj["meta"] === null ? null : obj["meta"]) } : {}),
-    updated: asString(obj["updated"], "testOpenAPIItem.updated"),
+    updated: asTime(obj["updated"], "testOpenAPIItem.updated"),
+    expires: (obj["expires"] === null ? null : asTime(obj["expires"], "testOpenAPIItem.expires")),
+    ...(Object.prototype.hasOwnProperty.call(obj, "took") ? { took: asNumber(obj["took"], "testOpenAPIItem.took") } : {}),
+    history: validateArray(obj["history"], "testOpenAPIItem.history", (v) => asTime(v, "testOpenAPIItem.history[element]")),
     note: (obj["note"] === null ? null : asString(obj["note"], "testOpenAPIItem.note")),
-    ...(Object.prototype.hasOwnProperty.call(obj, "clear") ? { clear: (obj["clear"] === null ? null : (obj["clear"] === null ? null : validateArray(obj["clear"], "testOpenAPIItem.clear", (v) => asString(v, "testOpenAPIItem.clear[element]")))) } : {}),
-    children: (obj["children"] === null ? null : validateArray(obj["children"], "testOpenAPIItem.children", (v) => validatetestOpenAPIItem(v))),
-    ranks: (obj["ranks"] === null ? null : validateArray(obj["ranks"], "testOpenAPIItem.ranks", (v) => (v === null ? null : asNumber(v, "testOpenAPIItem.ranks[element]")))),
-    levels: (obj["levels"] === null ? null : validateArray(obj["levels"], "testOpenAPIItem.levels", (v) => (v === null ? null : asNumber(v, "testOpenAPIItem.levels[element]")))),
+    ...(Object.prototype.hasOwnProperty.call(obj, "clear") ? { clear: validateArray(obj["clear"], "testOpenAPIItem.clear", (v) => asString(v, "testOpenAPIItem.clear[element]")) } : {}),
+    children: validateArray(obj["children"], "testOpenAPIItem.children", (v) => validatetestOpenAPIItem(v)),
+    ranks: validateArray(obj["ranks"], "testOpenAPIItem.ranks", (v) => (v === null ? null : asNumber(v, "testOpenAPIItem.ranks[element]"))),
+    levels: validateArray(obj["levels"], "testOpenAPIItem.levels", (v) => (v === null ? null : asNumber(v, "testOpenAPIItem.levels[element]"))),
     Revision: asNumber(obj["Revision"], "testOpenAPIItem.Revision"),
   };
 }

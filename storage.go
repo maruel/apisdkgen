@@ -90,12 +90,13 @@ func (s *StorageSchema) prepare() (string, error) {
 	if err := s.spec.Validate(); err != nil {
 		return "", fmt.Errorf("invalid storage specification: %w", err)
 	}
-	content, err := s.render()
+	content, times, err := s.render()
 	if err != nil {
 		return "", fmt.Errorf("storage schema %s: %w", s.path, err)
 	}
 	base, err := findBaseline(filepath.Dir(s.path))
 	if errors.Is(err, errNoWorkTree) {
+		// Without a release to compare with, no rule about it applies.
 		return content, nil
 	}
 	if err != nil {
@@ -103,9 +104,12 @@ func (s *StorageSchema) prepare() (string, error) {
 	}
 	old, err := base.surface(s.path, parseStorageSurface)
 	if errors.Is(err, fs.ErrNotExist) {
-		return content, nil
+		return content, s.checkTimes(times, nil)
 	}
 	if err != nil {
+		return "", err
+	}
+	if err := s.checkTimes(times, old); err != nil {
 		return "", err
 	}
 	cur, err := parseStorageSurface([]byte(content))
@@ -127,10 +131,10 @@ func (s *StorageSchema) prepare() (string, error) {
 // Decide whether the document should describe roots as nullable, for example
 // with a root schema per Types entry, and how the release comparison treats
 // that change.
-func (s *StorageSchema) render() (string, error) {
-	types, specials, err := s.walkTypes()
+func (s *StorageSchema) render() (string, []timeUse, error) {
+	types, specials, times, err := s.walkTypes()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	pkgs := map[string]struct{}{}
 	for _, t := range types {
@@ -139,38 +143,58 @@ func (s *StorageSchema) render() (string, error) {
 	cfg := &apispec.Config[string]{SDKPackagePaths: pkgs, SpecialTypes: specials}
 	docs, err := loadDocsInDir(filepath.Dir(s.path), cfg, types)
 	if err != nil {
-		return "", fmt.Errorf("loading docs: %w", err)
+		return "", nil, fmt.Errorf("loading docs: %w", err)
 	}
 	docs.storage = s.spec.Format
 	defs, err := docs.definitions(types)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)
 	e.SetIndent("", "  ")
 	if err := e.Encode(&jsonSchemaDocument[*jsonSchema]{Schema: jsonSchemaDialect, Defs: defs}); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return b.String(), nil
+	return b.String(), times, nil
+}
+
+// checkTimes rejects each use of time.Time that the released schema old,
+// nil when unreleased, does not hold.
+func (s *StorageSchema) checkTimes(times []timeUse, old *apiSurface) error {
+	for _, u := range times {
+		if old != nil {
+			if def, ok := old.types[u.def]; ok {
+				if _, ok := def.fields[u.field]; ok || u.field == "" {
+					continue
+				}
+			}
+		}
+		return fmt.Errorf("storage schema %s: %s: time.Time is only for released storage versions; store apitime.Time", s.path, u)
+	}
+	return nil
 }
 
 // jsonBuiltins holds the schema of each type that encoding/json/v2 encodes
 // natively despite its methods. It reads null into either natively, without
 // calling their methods.
 // json.RawMessage is an alias of jsontext.Value.
+//
+// time.Time remains for the storage versions released with it; apitime.Time
+// replaces it.
 var jsonBuiltins = []apispec.SpecialType{
-	{Type: reflect.TypeFor[time.Time](), JSONSchema: `{"type":"string","format":"date-time"}`},
+	{Type: timeType, JSONSchema: `{"type":"string","format":"date-time"}`},
 	{Type: reflect.TypeFor[jsontext.Value](), JSONSchema: `{}`},
 }
 
 // walkTypes returns each named type that the spec's format reads from its
-// roots, and the explicit schemas: the SpecialTypes entries and, for JSON, the
-// built-in schemas they do not replace. The walk stops at each explicit
-// schema. Any other type whose custom codec the format would call, an
-// interface, and an anonymous struct need one.
-func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, error) {
+// roots, the explicit schemas, and each use of time.Time. The explicit
+// schemas are the SpecialTypes entries and, for JSON, the built-in schemas
+// they do not replace. The walk stops at each explicit schema. Any other type
+// whose custom codec the format would call, an interface, and an anonymous
+// struct need one.
+func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []timeUse, error) {
 	spec := &s.spec
 	specials := slices.Clone(spec.SpecialTypes)
 	if spec.Format == apispec.JSON {
@@ -180,18 +204,30 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, erro
 			}
 		}
 	}
+	specials = append(specials, apitimeTypes...)
 	seen := map[reflect.Type]struct{}{}
 	names := map[string]reflect.Type{}
 	var order []reflect.Type
-	var walk func(reflect.Type) error
-	walk = func(t reflect.Type) error {
+	var times []timeUse
+	// at locates t: the definition and field that hold it.
+	var walk func(t reflect.Type, at timeUse) error
+	walk = func(t reflect.Type, at timeUse) error {
 		for t.Kind() == reflect.Pointer {
 			t = t.Elem()
+		}
+		if t == timeType && !slices.Contains(times, at) {
+			times = append(times, at)
 		}
 		if _, ok := seen[t]; ok {
 			return nil
 		}
 		seen[t] = struct{}{}
+		if t.Name() != "" && t.PkgPath() != "" {
+			at = timeUse{def: t.Name()}
+		}
+		if t == durationType {
+			return errors.New("time.Duration has no storage form; store apitime.Duration")
+		}
 		if hasSpecial(specials, t) {
 			return nil
 		}
@@ -213,19 +249,22 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, erro
 				return err
 			}
 			for _, f := range fields {
-				if err := walk(f.field.Type); err != nil {
+				if err := walk(f.field.Type, timeUse{def: t.Name(), field: f.name}); err != nil {
 					return fmt.Errorf("%s.%s: %w", t.Name(), f.field.Name, err)
 				}
 			}
 		case reflect.Array, reflect.Slice:
-			if err := walk(t.Elem()); err != nil {
+			if err := walk(t.Elem(), at); err != nil {
 				return err
 			}
 		case reflect.Map:
-			if err := walk(t.Key()); err != nil {
+			if err := checkMapKey(t); err != nil {
 				return err
 			}
-			if err := walk(t.Elem()); err != nil {
+			if err := walk(t.Key(), at); err != nil {
+				return err
+			}
+			if err := walk(t.Elem(), at); err != nil {
 				return err
 			}
 		default:
@@ -242,14 +281,36 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, erro
 	}
 	for i, t := range spec.Types {
 		if hasSpecial(specials, t) {
-			return nil, nil, fmt.Errorf("types[%d]: %s has its own schema; list the types that hold it", i, t)
+			return nil, nil, nil, fmt.Errorf("types[%d]: %s has its own schema; list the types that hold it", i, t)
 		}
-		if err := walk(t); err != nil {
-			return nil, nil, err
+		if err := walk(t, timeUse{}); err != nil {
+			return nil, nil, nil, err
 		}
 	}
-	return order, specials, nil
+	return order, specials, times, nil
 }
+
+// timeUse locates a time.Time in a storage schema: a definition and, when
+// the definition is a struct, the JSON name of its field holding it.
+type timeUse struct {
+	def, field string
+}
+
+func (u timeUse) String() string {
+	if u.field == "" {
+		return u.def
+	}
+	return u.def + "." + u.field
+}
+
+var (
+	// timeType is the type that SDKs reject for apitime.Time.
+	timeType = reflect.TypeFor[time.Time]()
+	// durationType is the type that storage rejects for apitime.Duration:
+	// encoding/json/v2 cannot encode it without a format option, and TOML
+	// would store nanoseconds.
+	durationType = reflect.TypeFor[time.Duration]()
+)
 
 // hasSpecial reports whether specials holds an entry for t.
 func hasSpecial(specials []apispec.SpecialType, t reflect.Type) bool {
@@ -260,11 +321,21 @@ func hasSpecial(specials []apispec.SpecialType, t reflect.Type) bool {
 // with its own methods: for JSON, the methods that encoding/json/v2 calls;
 // go-toml/v2 calls only text codecs by default.
 func customCodec(format apispec.Format, t reflect.Type) bool {
-	codecs := []reflect.Type{reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextUnmarshaler]()}
 	if format == apispec.JSON {
-		codecs = append(codecs, reflect.TypeFor[encoding.TextAppender](), reflect.TypeFor[jsonv2.Marshaler](), reflect.TypeFor[jsonv2.MarshalerTo](), reflect.TypeFor[jsonv2.Unmarshaler](), reflect.TypeFor[jsonv2.UnmarshalerFrom]())
+		return jsonMarshals(t) || implementsAny(t, reflect.TypeFor[encoding.TextUnmarshaler](), reflect.TypeFor[jsonv2.Unmarshaler](), reflect.TypeFor[jsonv2.UnmarshalerFrom]())
 	}
-	return slices.ContainsFunc(codecs, func(c reflect.Type) bool { return t.Implements(c) || reflect.PointerTo(t).Implements(c) })
+	return implementsAny(t, reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextUnmarshaler]())
+}
+
+// jsonMarshals reports whether encoding/json/v2 encodes t, or a pointer to t,
+// with its own methods.
+func jsonMarshals(t reflect.Type) bool {
+	return implementsAny(t, reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextAppender](), reflect.TypeFor[jsonv2.Marshaler](), reflect.TypeFor[jsonv2.MarshalerTo]())
+}
+
+// implementsAny reports whether t or a pointer to t implements one of ifaces.
+func implementsAny(t reflect.Type, ifaces ...reflect.Type) bool {
+	return slices.ContainsFunc(ifaces, func(i reflect.Type) bool { return t.Implements(i) || reflect.PointerTo(t).Implements(i) })
 }
 
 // decodesOwnNull reports whether t is the exception to the null rule of
@@ -280,19 +351,46 @@ func storageFields(format apispec.Format, t reflect.Type) ([]schemaField, error)
 	if format == apispec.TOML {
 		return tomlFields(t), nil
 	}
-	return jsonV2Fields(t)
+	fields, err := jsonFields(t)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]schemaField, len(fields))
+	for i := range fields {
+		f := &fields[i]
+		out[i] = schemaField{jsonField: *f, optional: true, nullable: true}
+	}
+	return out, nil
 }
 
-// jsonV2Fields returns the fields that encoding/json/v2 reads into struct t,
-// as described by [apispec.JSON]: a breadth-first search through embedded
-// structs, where an embedded struct already seen contributes its own fields
-// but not those it embeds.
-func jsonV2Fields(t reflect.Type) ([]schemaField, error) {
-	queue := []jsonV2QueueEntry{{t, nil, true}}
+// jsonField is a struct field that encoding/json/v2 reads and writes.
+type jsonField struct {
+	field     reflect.StructField
+	owner     reflect.Type // The struct that declares the field.
+	index     []int        // The path from the searched struct, for reflect.Type.FieldByIndex.
+	name      string       // The JSON object member name.
+	omitEmpty bool
+	omitZero  bool
+}
+
+// queryOptional reports whether a client may leave f out of a query string:
+// f is a pointer or has the omitempty or omitzero option.
+func (f *jsonField) queryOptional() bool {
+	return f.field.Type.Kind() == reflect.Pointer || f.omitEmpty || f.omitZero
+}
+
+// jsonFields returns the fields that encoding/json/v2 reads and writes for
+// struct t, as described by [apispec.JSON]: a breadth-first search through
+// embedded structs, where an embedded struct already seen contributes its own
+// fields but not those it embeds. It rejects what encoding/json/v2 rejects
+// and the options that change a field's encoding.
+func jsonFields(t reflect.Type) ([]jsonField, error) {
+	queue := []jsonFieldQueueEntry{{t, nil, true}}
 	seen := map[reflect.Type]struct{}{t: {}}
-	var all []jsonV2Candidate
+	var all []jsonFieldCandidate
 	for i := 0; i < len(queue); i++ {
 		e := queue[i]
+		names := map[string]string{}
 		for sf := range e.typ.Fields() {
 			tag, _ := sf.Tag.Lookup("json")
 			if tag == "-" || (!sf.IsExported() && !sf.Anonymous) {
@@ -306,65 +404,63 @@ func jsonV2Fields(t reflect.Type) ([]schemaField, error) {
 					base = base.Elem()
 				}
 				if base.Kind() != reflect.Struct {
-					return nil, fmt.Errorf("%s.%s: embedded %s holds unknown members; storage schemas support only embedded structs", e.typ, sf.Name, base)
+					return nil, fmt.Errorf("%s.%s: embedded %s holds unknown members; embed only structs", e.typ, sf.Name, base)
 				}
 				if base != sf.Type && !sf.IsExported() {
 					return nil, fmt.Errorf("%s.%s: encoding/json/v2 cannot allocate an unexported embedded pointer to read its fields; embed it by value or export it", e.typ, sf.Name)
 				}
 				if e.visit {
 					_, ok := seen[base]
-					queue = append(queue, jsonV2QueueEntry{base, index, !ok})
+					queue = append(queue, jsonFieldQueueEntry{base, index, !ok})
 				}
 				seen[base] = struct{}{}
 				continue
 			}
-			if slices.Contains(opts, "string") {
-				return nil, fmt.Errorf("%s.%s: json option string is not supported; use an explicit string wire field", e.typ, sf.Name)
+			for _, o := range opts {
+				if o == "string" || strings.HasPrefix(o, "format:") {
+					return nil, fmt.Errorf("%s.%s: json option %s is not supported; use an explicit wire field or a SpecialTypes entry", e.typ, sf.Name, o)
+				}
 			}
-			f := jsonV2Candidate{schemaField{field: sf, owner: e.typ, name: name, optional: true, nullable: true}, index, name != ""}
-			if f.name == "" {
-				f.name = sf.Name
+			f := jsonFieldCandidate{jsonField{field: sf, owner: e.typ, index: index, name: cmp.Or(name, sf.Name), omitEmpty: slices.Contains(opts, "omitempty"), omitZero: slices.Contains(opts, "omitzero")}, name != ""}
+			if prior, ok := names[f.name]; ok {
+				return nil, fmt.Errorf("%s: fields %s and %s share the JSON name %q", e.typ, prior, sf.Name, f.name)
 			}
+			names[f.name] = sf.Name
 			all = append(all, f)
 		}
 	}
-	slices.SortStableFunc(all, func(a, b jsonV2Candidate) int {
+	slices.SortStableFunc(all, func(a, b jsonFieldCandidate) int {
 		return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(len(a.index), len(b.index)), compareBool(b.tagged, a.tagged))
 	})
-	var out []jsonV2Candidate
+	var out []jsonField
 	for len(all) != 0 {
 		n := 1
 		for n < len(all) && all[n].name == all[0].name {
 			n++
 		}
 		if n == 1 || len(all[0].index) != len(all[1].index) || all[0].tagged != all[1].tagged {
-			out = append(out, all[0])
+			out = append(out, all[0].jsonField)
 		}
 		all = all[n:]
 	}
-	slices.SortFunc(out, func(a, b jsonV2Candidate) int { return slices.Compare(a.index, b.index) })
-	fields := make([]schemaField, len(out))
-	for i := range out {
-		fields[i] = out[i].schemaField
-	}
-	return fields, nil
+	slices.SortFunc(out, func(a, b jsonField) int { return slices.Compare(a.index, b.index) })
+	return out, nil
 }
 
-// jsonV2QueueEntry is a struct that [jsonV2Fields] visits: the root or an
+// jsonFieldQueueEntry is a struct that [jsonFields] visits: the root or an
 // embedded struct at index, whose own embedded structs it visits only if
 // visit is set.
-type jsonV2QueueEntry struct {
+type jsonFieldQueueEntry struct {
 	typ   reflect.Type
 	index []int
 	visit bool
 }
 
-// jsonV2Candidate is a field that [jsonV2Fields] keeps unless another field
+// jsonFieldCandidate is a field that [jsonFields] keeps unless another field
 // of its name dominates it.
-type jsonV2Candidate struct {
-	schemaField
+type jsonFieldCandidate struct {
+	jsonField
 
-	index  []int
 	tagged bool // The tag names the field.
 }
 

@@ -3,8 +3,7 @@
 package apisdkgen
 
 import (
-	"encoding"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -12,13 +11,40 @@ import (
 	"strings"
 
 	"github.com/maruel/apisdkgen/apispec"
+	"github.com/maruel/apisdkgen/apitime"
 )
 
 var (
-	kotlinReservedNames              = []string{"ApiClient", "ApiException", "Boolean", "ByteArray", "ByteStringSerializer", "Double", "Instant", "InstantSerializer", "Int", "JSONPresence", "JSONPresenceSerializer", "JsonElement", "List", "Long", "Map", "String"}
-	swiftReservedNames               = []string{"ApiClient", "ApiError", "Bool", "Data", "Double", "ISOTimestamp", "Int", "JSONPresence", "JSONValue", "String"}
-	typeScriptValidatorReservedNames = []string{"Array", "JSON", "Number", "Object", "ObjectValue", "Record", "TypeError", "ValidatorInput", "ValueValidator", "asBoolean", "asNumber", "asObject", "asString", "validateArray", "validateRecord"}
+	kotlinReservedNames              = []string{"ApiClient", "ApiException", "Boolean", "ByteArray", "ByteStringSerializer", "Double", "Duration", "DurationSerializer", "Instant", "InstantSerializer", "Int", "JSONPresence", "JSONPresenceSerializer", "JsonDecoder", "JsonElement", "JsonEncoder", "JsonNull", "JsonUnquotedLiteral", "List", "Long", "Map", "String"}
+	swiftReservedNames               = []string{"ApiClient", "ApiError", "Bool", "Data", "Date", "Double", "Int", "JSONPresence", "JSONValue", "String", "TimeInterval"}
+	typeScriptValidatorReservedNames = []string{"Array", "JSON", "Math", "Number", "Object", "ObjectValue", "Record", "TypeError", "ValidatorInput", "ValueValidator", "asBoolean", "asNumber", "asObject", "asString", "asTime", "validateArray", "validateRecord"}
 )
+
+var (
+	apitimeType         = reflect.TypeFor[apitime.Time]()
+	apitimeDurationType = reflect.TypeFor[apitime.Duration]()
+)
+
+// checkMapKey rejects map type t whose key is an apitime type: no SDK converts
+// the seconds of an object member name.
+func checkMapKey(t reflect.Type) error {
+	if k := t.Key(); k == apitimeType || k == apitimeDurationType {
+		return fmt.Errorf("%s: %s is not a map key", t, k)
+	}
+	return nil
+}
+
+// apitimeTypes maps the apitime types in every SDK and stops the type walks
+// of SDKs and storage at them; [docRegistry.schema] describes them.
+// TypeScript converts each Time in the validators and client decoders, Kotlin
+// with the serializers of Types.kt, and Swift in the coding methods of each
+// struct and in the strategies of the client coders.
+//
+// Immutable.
+var apitimeTypes = []apispec.SpecialType{
+	{Type: apitimeType, TSType: "Date", KTType: "Instant", SwiftType: "Date", DocType: "time (seconds)", TSValidate: "asTime(%[1]s, %[2]q)"},
+	{Type: apitimeDurationType, TSType: "number /* seconds */", KTType: "Duration", SwiftType: "TimeInterval", DocType: "duration (seconds)", TSValidate: "asNumber(%[1]s, %[2]q)"},
+}
 
 // lookupSpecial returns the matching SpecialType entry for t, or nil.
 func lookupSpecial[C ~string](c *apispec.Config[C], t reflect.Type) *apispec.SpecialType {
@@ -103,9 +129,13 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 			return nil
 		}
 		state[t] = sdkVisitActive
-		if t.Kind() != reflect.Pointer && lookupSpecial(c, t) == nil &&
-			(t.Implements(reflect.TypeFor[json.Marshaler]()) || reflect.PointerTo(t).Implements(reflect.TypeFor[json.Marshaler]()) ||
-				t.Implements(reflect.TypeFor[encoding.TextMarshaler]()) || reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextMarshaler]())) {
+		switch t {
+		case timeType:
+			return errors.New("time.Time has no SDK form; use apitime.Time")
+		case durationType:
+			return errors.New("time.Duration has no SDK form; use apitime.Duration")
+		}
+		if t.Kind() != reflect.Pointer && lookupSpecial(c, t) == nil && jsonMarshals(t) {
 			return fmt.Errorf("%s has a custom JSON or text marshaler; configure SpecialTypes", t)
 		}
 		if t.Kind() == reflect.Pointer {
@@ -119,7 +149,7 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 					state[t] = sdkVisitComplete
 					return nil
 				}
-				fields, err := jsonFields(c, t)
+				fields, err := sdkFields(c, t)
 				if err != nil {
 					return err
 				}
@@ -133,6 +163,9 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 					return err
 				}
 			case reflect.Map:
+				if err := checkMapKey(t); err != nil {
+					return err
+				}
 				if err := walk(t.Key()); err != nil {
 					return err
 				}
@@ -166,48 +199,6 @@ func collectNamedContainers[C ~string](c *apispec.Config[C]) ([]reflect.Type, er
 	return slices.DeleteFunc(types, func(t reflect.Type) bool { return t.Kind() != reflect.Slice && t.Kind() != reflect.Map }), nil
 }
 
-// validateJSONWireFields rejects value-struct omitempty where Go always emits
-// the field. Query-only DTOs use independent query omission rules.
-func validateJSONWireFields[C ~string](c *apispec.Config[C]) error {
-	seeds := slices.Clone(c.ExtraSeeds)
-	for _, special := range c.SpecialTypes {
-		seeds = append(seeds, special.Dependencies...)
-	}
-	for _, r := range c.Routes {
-		if r.Req != nil {
-			seeds = append(seeds, r.Req)
-		}
-		if r.Resp != nil {
-			seeds = append(seeds, r.Resp)
-		}
-		for _, e := range r.SSEEvents {
-			if e.Resp != nil {
-				seeds = append(seeds, e.Resp)
-			}
-		}
-	}
-	types, err := walkSDKTypes(c, seeds)
-	if err != nil {
-		return err
-	}
-	for _, t := range types {
-		if t.Kind() != reflect.Struct || lookupSpecial(c, t) != nil {
-			continue
-		}
-		fields, err := jsonFields(c, t)
-		if err != nil {
-			return err
-		}
-		for _, f := range fields {
-			_, opts := parseJSONTag(f.field.Tag.Get("json"))
-			if f.field.Type.Kind() == reflect.Struct && slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero") {
-				return fmt.Errorf("%s.%s: omitempty does not omit value structs; use omitzero or an optional pointer", f.owner, f.field.Name)
-			}
-		}
-	}
-	return nil
-}
-
 type customSymbolsTarget struct {
 	language string
 	enabled  bool
@@ -225,12 +216,9 @@ type sdkTypeValidator[C ~string] struct {
 	types []reflect.Type
 }
 
-// newSDKTypeValidator checks the JSON wire fields, SSE roots, and custom
-// sources of d, then collects the types that names and cycles check.
+// newSDKTypeValidator checks the SSE roots, field presence, and custom sources
+// of d, then collects the types that names and cycles check.
 func newSDKTypeValidator[C ~string](d *docRegistry[C], out outputPaths) (*sdkTypeValidator[C], error) {
-	if err := validateJSONWireFields(d.cfg); err != nil {
-		return nil, err
-	}
 	if out.KotlinDir != "" || out.SwiftDir != "" {
 		for _, r := range d.cfg.Routes {
 			if !r.IsSSE {
@@ -244,7 +232,7 @@ func newSDKTypeValidator[C ~string](d *docRegistry[C], out outputPaths) (*sdkTyp
 			}
 			for _, root := range roots {
 				if root.Kind() == reflect.Pointer || root.Kind() == reflect.Slice || root.Kind() == reflect.Map {
-					return nil, fmt.Errorf("nullable or byte-container SSE root %s is unsupported", root)
+					return nil, fmt.Errorf("pointer, slice, or map SSE root %s is unsupported in Kotlin and Swift", root)
 				}
 			}
 		}
@@ -252,6 +240,13 @@ func newSDKTypeValidator[C ~string](d *docRegistry[C], out outputPaths) (*sdkTyp
 	types, err := walkSDKTypes(d.cfg, sdkSeedTypes(d.cfg))
 	if err != nil {
 		return nil, err
+	}
+	for _, t := range types {
+		if t.Kind() == reflect.Struct && lookupSpecial(d.cfg, t) == nil {
+			if _, err := d.schemaFields(t); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, special := range d.cfg.SpecialTypes {
 		if special.TSSource == "" && special.KotlinSource == "" && special.SwiftSource == "" {
@@ -337,10 +332,19 @@ func (v *sdkTypeValidator[C]) names() error {
 		tsImports[reflect.TypeFor[C]().Name()] = struct{}{}
 	}
 
-	tsReserved := map[string]struct{}{"ISOTimestamp": {}}
-	for _, n := range []string{"APIClient", "APIError", "AbortSignal", "Error", "EventSource", "FetchFn", "JSON", "MessageEvent", "Omit", "Partial", "Pick", "Promise", "Record", "RequestInit", "Response", "String", "URLSearchParams", "globalThis"} {
+	// A DTO named Date would shadow the type of each apitime.Time.
+	tsReserved := map[string]struct{}{"Date": {}}
+	for _, n := range []string{"APIClient", "APIError", "AbortSignal", "Array", "Error", "EventSource", "FetchFn", "JSON", "Math", "MessageEvent", "Object", "Omit", "Partial", "Pick", "Promise", "Record", "RequestInit", "Response", "String", "URLSearchParams", "decodeArray", "decodeObject", "decodeRecord", "decodeTime", "encodeTime", "globalThis"} {
 		if _, ok := tsImports[n]; ok {
 			tsReserved[n] = struct{}{}
+		}
+	}
+	// The client decodes each struct holding an apitime.Time with decode<Name>.
+	for n := range tsImports {
+		if suffix, ok := strings.CutPrefix(n, "decode"); ok {
+			if _, ok := names[suffix]; ok {
+				tsReserved[n] = struct{}{}
+			}
 		}
 	}
 	for i := range v.d.cfg.Routes {
@@ -352,18 +356,7 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 	}
 	if v.out.TypeScriptDir != "" && hasSSERoutes(v.d.cfg) {
-		var seeds []reflect.Type
-		for _, r := range v.d.cfg.Routes {
-			if r.IsSSE {
-				seeds = append(seeds, r.Resp)
-				for _, e := range r.SSEEvents {
-					if e.Resp != nil {
-						seeds = append(seeds, e.Resp)
-					}
-				}
-			}
-		}
-		needed, err := walkSDKTypes(v.d.cfg, seeds)
+		needed, err := walkSDKTypes(v.d.cfg, sseRootTypes(v.d.cfg))
 		if err != nil {
 			return err
 		}
@@ -384,7 +377,7 @@ func (v *sdkTypeValidator[C]) names() error {
 				}
 			}
 			switch t.Name() {
-			case "Array", "JSON", "Number", "Object", "ObjectValue", "Record", "TypeError", "ValidatorInput", "ValueValidator":
+			case "Array", "JSON", "Math", "Number", "Object", "ObjectValue", "Record", "TypeError", "ValidatorInput", "ValueValidator":
 				tsReserved[t.Name()] = struct{}{}
 			}
 		}
@@ -410,6 +403,25 @@ func (v *sdkTypeValidator[C]) names() error {
 			}
 		}
 		validators[name] = struct{}{}
+	}
+	// An SSE root of a SpecialTypes entry validates with validate<Name>, which
+	// a type of the same name would also declare.
+	if v.out.TypeScriptDir != "" {
+		roots := map[string]reflect.Type{}
+		for _, t := range sseRootTypes(v.d.cfg) {
+			if lookupSpecial(v.d.cfg, t) == nil {
+				continue
+			}
+			name := "validate" + t.Name()
+			prior, ok := roots[name]
+			if !ok {
+				prior, ok = names[t.Name()]
+			}
+			if _, custom := validators[name]; ok && prior != t || custom {
+				return fmt.Errorf("TypeScript SSE validator %q of %s conflicts with another declaration", name, t)
+			}
+			roots[name] = t
+		}
 	}
 	ktReserved := map[string]struct{}{}
 	for _, n := range kotlinReservedNames {
@@ -567,7 +579,7 @@ func (v *sdkTypeValidator[C]) cycles() error {
 				return nil
 			}
 			state[t] = sdkVisitActive
-			fields, err := jsonFields(v.d.cfg, t)
+			fields, err := sdkFields(v.d.cfg, t)
 			if err != nil {
 				return err
 			}
@@ -588,16 +600,16 @@ func (v *sdkTypeValidator[C]) cycles() error {
 	return nil
 }
 
-// routeSeedTypes returns the set of request and response types from the
-// route table, used to seed type discovery for SDK generation.
-func routeSeedTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
+// routeSeedTypes returns the request, response, and SSE event types of the
+// routes, and their query DTOs when query is set.
+func routeSeedTypes[C ~string](c *apispec.Config[C], query bool) []reflect.Type {
 	var seeds []reflect.Type
 	for i := range c.Routes {
 		r := &c.Routes[i]
 		if r.Req != nil {
 			seeds = append(seeds, r.Req)
 		}
-		if r.Query != nil {
+		if query && r.Query != nil {
 			seeds = append(seeds, r.Query)
 		}
 		seeds = append(seeds, r.Resp)
@@ -610,6 +622,24 @@ func routeSeedTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
 	return seeds
 }
 
+// sseRootTypes returns the type of each payload of the SSE routes of c.
+func sseRootTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
+	var roots []reflect.Type
+	for i := range c.Routes {
+		r := &c.Routes[i]
+		if !r.IsSSE {
+			continue
+		}
+		roots = append(roots, r.Resp)
+		for _, e := range r.SSEEvents {
+			if e.Resp != nil {
+				roots = append(roots, e.Resp)
+			}
+		}
+	}
+	return roots
+}
+
 func hasSSERoutes[C ~string](c *apispec.Config[C]) bool {
 	for i := range c.Routes {
 		if c.Routes[i].IsSSE {
@@ -620,7 +650,27 @@ func hasSSERoutes[C ~string](c *apispec.Config[C]) bool {
 }
 
 func sdkSeedTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
-	seeds := routeSeedTypes(c)
+	return appendConfigSeeds(c, routeSeedTypes(c, true))
+}
+
+// queryOnlyTypes returns the types of all that only query DTOs reach.
+func queryOnlyTypes[C ~string](c *apispec.Config[C], all []reflect.Type) (map[reflect.Type]struct{}, error) {
+	encoded, err := walkSDKTypes(c, appendConfigSeeds(c, routeSeedTypes(c, false)))
+	if err != nil {
+		return nil, err
+	}
+	out := map[reflect.Type]struct{}{}
+	for _, t := range all {
+		if !slices.Contains(encoded, t) {
+			out[t] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+// appendConfigSeeds appends the ExtraSeeds and SpecialTypes dependencies of c
+// to seeds.
+func appendConfigSeeds[C ~string](c *apispec.Config[C], seeds []reflect.Type) []reflect.Type {
 	seeds = append(seeds, c.ExtraSeeds...)
 	for _, special := range c.SpecialTypes {
 		seeds = append(seeds, special.Dependencies...)
@@ -663,17 +713,13 @@ func goTypeToDocValue[C ~string](c *apispec.Config[C], t reflect.Type, nullable 
 		}
 		return inner, nil
 	}
-	if nullable && (t.Kind() == reflect.Slice || t.Kind() == reflect.Map) {
-		inner, err := goTypeToDocValue(c, t, false)
-		if err != nil {
-			return "", err
-		}
-		return inner + " | null", nil
-	}
 	if m := lookupSpecial(c, t); m != nil {
+		if nullable && admitsNull(m) {
+			return m.DocType + " | null", nil
+		}
 		return m.DocType, nil
 	}
-	if jsonByteSlice(t) {
+	if base64Bytes(t) {
 		return "base64 string", nil
 	}
 	if (t.Kind() == reflect.Slice || t.Kind() == reflect.Map) && t.Name() != "" && isSDKPkg(c, t.PkgPath()) {

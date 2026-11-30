@@ -4,6 +4,8 @@ package apisdkgen
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
@@ -16,12 +18,15 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/maruel/apisdkgen/apispec"
+	"github.com/maruel/apisdkgen/apitime"
 	"github.com/maruel/apisdkgen/testdata/mcpschematest"
 )
 
@@ -76,8 +81,12 @@ type testJSONKeys struct {
 	Proto       *string            `json:"__proto__,omitempty"`
 	Constructor *string            `json:"constructor,omitempty"`
 	Values      map[string]*string `json:"values"`
-	Fixed       [1]string          `json:"fixed,omitempty"`
+	Fixed       [1]string          `json:"fixed"`
 	Empty       [0]string          `json:"empty,omitempty"`
+}
+
+type testJSONEmptyable struct {
+	Note string `json:"note,omitempty"`
 }
 
 type testJSONWire struct {
@@ -85,6 +94,7 @@ type testJSONWire struct {
 	List       []int           `json:"list"`
 	Bytes      []byte          `json:"bytes"`
 	NamedBytes testNamedBytes  `json:"namedBytes"`
+	Hash       [3]byte         `json:"hash"`
 	Raw        json.RawMessage `json:"raw"`
 	Lookup     map[string]*int `json:"lookup"`
 	// Omitted matches paths like a/*/b; generated block comments must survive
@@ -94,6 +104,8 @@ type testJSONWire struct {
 	PointerZero *int                  `json:"pointerZero,omitzero"`
 	ZeroList    testAlwaysNonzeroList `json:"zeroList,omitzero"`
 	RawOptional json.RawMessage       `json:"rawOptional,omitempty"`
+	RawZero     json.RawMessage       `json:"rawZero,omitzero"`
+	Emptyable   testJSONEmptyable     `json:"emptyable,omitempty"` //nolint:modernize // encoding/json/v2 omits a struct that encodes as {}.
 	C           string                `json:"c"`
 	Decoder     string                `json:"decoder"`
 	Encoder     string                `json:"encoder"`
@@ -103,7 +115,7 @@ type testJSONWire struct {
 
 type testDiscriminator struct {
 	Kind string  `json:"kind"`
-	Text *string `json:"text,omitempty"`
+	Text *string `json:"text,omitzero"`
 }
 
 type testEnvelopeKind string
@@ -121,7 +133,7 @@ type testEnvelopePayload struct {
 type testEnvelope struct {
 	Kind   testEnvelopeKind     `json:"kind"`
 	Source testEnvelopeSource   `json:"source,omitzero"`
-	Label  *string              `json:"label,omitempty"`
+	Label  *string              `json:"label,omitzero"`
 	Text   *testEnvelopePayload `json:"text,omitempty"`
 }
 
@@ -171,7 +183,35 @@ func (m testCustomMeta) MarshalJSON() ([]byte, error) {
 	maps.Copy(fields, m.Extra)
 	fields["identity"] = m.Identity
 	fields["kind"] = m.Kind
-	return json.Marshal(fields)
+	return jsonv2.Marshal(fields)
+}
+
+// testTimes holds each layout of apitime values that a generated client
+// converts.
+type testTimes struct {
+	At       apitime.Time                `json:"at"`
+	Took     apitime.Duration            `json:"took"`
+	Expires  *apitime.Time               `json:"expires"`
+	Optional apitime.Time                `json:"optional,omitzero"`
+	Presence **apitime.Time              `json:"presence,omitzero"`
+	List     []apitime.Time              `json:"list"`
+	Maybe    []*apitime.Time             `json:"maybe"`
+	ByName   map[string]apitime.Time     `json:"byName"`
+	Spans    map[string]apitime.Duration `json:"spans"`
+	Entry    testTimeEntry               `json:"entry"`
+	Entries  []testTimeEntry             `json:"entries"`
+}
+
+type testTimeEntry struct {
+	At apitime.Time `json:"at"`
+}
+
+// testTimeList is a root that holds apitime.Time outside a struct.
+type testTimeList []apitime.Time
+
+type testTimeQuery struct {
+	Since apitime.Time     `json:"since" query:"since"`
+	Took  apitime.Duration `json:"took" query:"took"`
 }
 
 type testMetaEnvelope struct {
@@ -223,12 +263,14 @@ type testJSONTagWins struct {
 	testJSONUntagged
 	testJSONTagged
 }
+type testJSONEmbedOption struct {
+	Named testJSONSameName `json:",embed"`
+}
 
-// TestJSONFields compares the selected fields with the names encoding/json
+// TestJSONFields compares the selected fields with the names encoding/json/v2
 // emits; every selected field is a string so a wrong choice is visible.
 func TestJSONFields(t *testing.T) {
 	t.Parallel()
-	cfg := discoveryConfig(reflect.TypeFor[testJSONDiamond]())
 	for _, tc := range []struct {
 		name  string
 		value any
@@ -239,18 +281,19 @@ func TestJSONFields(t *testing.T) {
 		{"ignored and unexported fields", testIgnoredCycle{Name: "visible", hidden: testRecursiveMap{}}},
 		{"conflict then stronger candidate", testJSONRecovered{Value: "selected"}},
 		{"tagged wins", testJSONTagWins{testJSONUntagged{Value: 42}, testJSONTagged{Tagged: "selected"}}},
+		{"embed option", testJSONEmbedOption{Named: testJSONSameName{Limit: "promoted"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			data, err := json.Marshal(tc.value)
+			data, err := jsonv2.Marshal(tc.value)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var object map[string]json.RawMessage
-			if err := json.Unmarshal(data, &object); err != nil {
+			var object map[string]jsontext.Value
+			if err := jsonv2.Unmarshal(data, &object); err != nil {
 				t.Fatal(err)
 			}
-			fields, err := jsonFields(&cfg, reflect.TypeOf(tc.value))
+			fields, err := jsonFields(reflect.TypeOf(tc.value))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,18 +302,14 @@ func TestJSONFields(t *testing.T) {
 				if field.field.Type.Kind() != reflect.String {
 					t.Fatalf("selected field %s.%s has type %s; visible JSON fields are strings", field.owner, field.field.Name, field.field.Type)
 				}
-				name, _, _ := strings.Cut(field.field.Tag.Get("json"), ",")
-				if name == "" {
-					name = field.field.Name
-				}
-				got[name] = struct{}{}
+				got[field.name] = struct{}{}
 			}
 			want := map[string]struct{}{}
 			for name := range object {
 				want[name] = struct{}{}
 			}
 			if diff := cmp.Diff(want, got); diff != "" {
-				t.Fatalf("field visibility (-encoding/json +SDK):\n%s", diff)
+				t.Fatalf("field visibility (-encoding/json/v2 +SDK):\n%s", diff)
 			}
 		})
 	}
@@ -316,11 +355,11 @@ func testGeneratedClients(t *testing.T) {
 			t.Fatal(err)
 		}
 		empty := ""
-		text, err := json.Marshal(testDiscriminator{Kind: "text", Text: &empty})
+		text, err := jsonv2.Marshal(testDiscriminator{Kind: "text", Text: &empty})
 		if err != nil {
 			t.Fatal(err)
 		}
-		envelopeText, err := json.Marshal(testEnvelope{Kind: "text", Label: &empty, Source: testEnvelopeSource{Agent: "a"}, Text: &testEnvelopePayload{Text: ""}})
+		envelopeText, err := jsonv2.Marshal(testEnvelope{Kind: "text", Label: &empty, Source: testEnvelopeSource{Agent: "a"}, Text: &testEnvelopePayload{Text: ""}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -340,6 +379,7 @@ if ((unknown.kind as string) !== "future" || unknown.label !== "retained") throw
 `, text, envelopeText))
 	})
 	t.Run("custom sources", testCustomSourceClients)
+	t.Run("times", testTimeClients)
 	t.Run("MCP", testMCPClients)
 	t.Run("SSE", testSSEClients)
 	t.Run("typed queries", testTypedQueryClients)
@@ -399,12 +439,14 @@ func testJSONWireClients(t *testing.T) {
 	raw := apispec.SpecialType{Type: reflect.TypeFor[json.RawMessage](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}
 	var nilMap map[string]int
 	zero := 0
-	payload, err := json.Marshal(testJSONWire{PointerZero: &zero, Lookup: map[string]*int{"nil": nil}, Bytes: []byte{0, 1, 255}, Container: &nilMap, RawOptional: json.RawMessage("null"), C: "c", Decoder: "decoder", Encoder: "encoder", CodingKeys: "keys", Tree: testRecursiveTree{Children: []testRecursiveTree{{Children: []testRecursiveTree{{}}}}}})
+	// payload holds nil and zero values; full holds the values that the
+	// omission rules keep.
+	payload, err := jsonv2.Marshal(testJSONWire{PointerZero: &zero, Lookup: map[string]*int{"nil": nil}, Bytes: []byte{0, 1, 255}, Hash: [3]byte{0, 1, 255}, Container: &nilMap, RawOptional: json.RawMessage("null"), RawZero: json.RawMessage("null"), C: "c", Decoder: "decoder", Encoder: "encoder", CodingKeys: "keys", Tree: testRecursiveTree{Children: []testRecursiveTree{{Children: []testRecursiveTree{{}}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	emptyMap := map[string]int{}
-	emptyPayload, err := json.Marshal(testJSONWire{List: []int{}, Bytes: []byte{}, NamedBytes: testNamedBytes{}, Lookup: map[string]*int{}, Container: &emptyMap, ZeroList: testAlwaysNonzeroList{}})
+	text := "o"
+	full, err := jsonv2.Marshal(testJSONWire{Omitted: &text, Container: &map[string]int{"x": 2}, ZeroList: testAlwaysNonzeroList{1}, RawOptional: json.RawMessage("1"), RawZero: json.RawMessage(`{"a":1}`), Emptyable: testJSONEmptyable{Note: "n"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +457,7 @@ func testJSONWireClients(t *testing.T) {
 		if err := api.Generate(); err != nil {
 			t.Fatal(err)
 		}
-		for name, data := range map[string][]byte{"payload.json": payload, "empty.json": emptyPayload} {
+		for name, data := range map[string][]byte{"payload.json": payload, "full.json": full} {
 			if err := os.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -427,7 +469,7 @@ func testJSONWireClients(t *testing.T) {
 		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{raw, {Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
 		root := generate(t, TypeScript, cfg)
 		proto := "special"
-		keysPayload, err := json.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
+		keysPayload, err := jsonv2.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -436,21 +478,23 @@ import type {testJSONWire} from "./types.gen";
 function rejects(f: () => unknown): boolean { try { f(); return false; } catch { return true; } }
 const data: testJSONWire = JSON.parse(%q) as testJSONWire;
 const parsed = validatetestJSONWire(data);
-const empty = validatetestJSONWire(JSON.parse(%q));
-if (empty.list?.length !== 0 || empty.bytes !== "" || empty.namedBytes !== "" || Object.keys(empty.lookup ?? {x:1}).length !== 0 || empty.container === null || Object.keys(empty.container ?? {x:1}).length !== 0 || empty.zeroList?.length !== 0 || "rawOptional" in empty) throw new Error("empty values changed");
-if (parsed.required !== null || parsed.list !== null || parsed.bytes !== "AAH/" || parsed.raw !== null || parsed.lookup?.nil !== null || parsed.container !== null || parsed.zeroList !== null || parsed.rawOptional !== null || parsed.c !== "c" || parsed.tree.children?.[0]?.children?.length !== 1 || parsed.pointerZero !== 0 || parsed.omitted !== undefined || "omitted" in parsed) throw new Error("wire values changed");
-if (!rejects(() => validatetestJSONWire({...data, omitted: null}))) throw new Error("invalid optional null accepted");
-const {raw: _raw, ...withoutRaw} = data;
-if (!rejects(() => validatetestJSONWire(withoutRaw))) throw new Error("missing required raw value accepted");
+const full = validatetestJSONWire(JSON.parse(%q));
+if (parsed.required !== null || parsed.list.length !== 0 || parsed.bytes !== "AAH/" || parsed.namedBytes !== "" || parsed.hash !== "AAH/" || parsed.raw !== null || parsed.lookup.nil !== null || "container" in parsed || parsed.pointerZero !== 0 || parsed.zeroList?.length !== 0 || "rawOptional" in parsed || parsed.rawZero !== null || "emptyable" in parsed || parsed.c !== "c" || parsed.tree.children?.[0]?.children?.length !== 1 || "omitted" in parsed) throw new Error("zero values changed");
+if (full.omitted !== "o" || full.container?.x !== 2 || full.zeroList?.[0] !== 1 || full.rawOptional !== 1 || (full.rawZero as {a: number}).a !== 1 || full.emptyable?.note !== "n") throw new Error("values changed");
+for (const key of ["omitted", "list", "container", "emptyable"]) if (!rejects(() => validatetestJSONWire({...data, [key]: null}))) throw new Error(key + ": null accepted");
+for (const key of ["raw", "required", "list"]) {
+  const copy: Record<string, unknown> = {...data};
+  delete copy[key];
+  if (!rejects(() => validatetestJSONWire(copy))) throw new Error(key + ": missing value accepted");
+}
 const keys = validatetestJSONKeys(JSON.parse(%q));
-if (!Object.prototype.hasOwnProperty.call(keys, "__proto__") || keys.__proto__ !== "special" || Object.prototype.hasOwnProperty.call(keys, "constructor") || keys.values === null || !Object.prototype.hasOwnProperty.call(keys.values, "__proto__") || keys.values.__proto__ !== null || keys.values.constructor !== null || keys.fixed[0] !== "" || Object.prototype.hasOwnProperty.call(keys, "empty")) throw new Error("special JSON keys changed");
-if (!rejects(() => validatetestJSONKeys({values:{}}))) throw new Error("nonempty fixed array incorrectly optional");
+if (!Object.prototype.hasOwnProperty.call(keys, "__proto__") || keys.__proto__ !== "special" || Object.prototype.hasOwnProperty.call(keys, "constructor") || !Object.prototype.hasOwnProperty.call(keys.values, "__proto__") || keys.values.__proto__ !== null || keys.values.constructor !== null || keys.fixed[0] !== "" || Object.prototype.hasOwnProperty.call(keys, "empty")) throw new Error("special JSON keys changed");
+if (!rejects(() => validatetestJSONKeys({values:{}}))) throw new Error("missing fixed array accepted");
 const {required: _required, ...withoutRequired} = data;
 // @ts-expect-error required must be present even when every other field is supplied
 const missing: testJSONWire = withoutRequired;
 void missing;
-if (!rejects(() => validatetestJSONWire(withoutRequired))) throw new Error("missing required pointer accepted");
-`, payload, emptyPayload, keysPayload))
+`, payload, full, keysPayload))
 	})
 	native := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, KotlinPackage: "wirecheck", SpecialTypes: []apispec.SpecialType{raw}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}}}
 	t.Run("Kotlin", func(t *testing.T) {
@@ -461,24 +505,27 @@ if (!rejects(() => validatetestJSONWire(withoutRequired))) throw new Error("miss
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 fun main(args: Array<String>) {
  val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
  val payload = java.io.File(args[0]).readText()
  val decoded = json.decodeFromString<testJSONWire>(payload)
- val empty = json.decodeFromString<testJSONWire>(java.io.File(args[1]).readText())
- check(empty.list?.isEmpty() == true && empty.bytes?.isEmpty() == true && empty.namedBytes?.isEmpty() == true && empty.lookup?.isEmpty() == true && empty.container == JSONPresence.Value(emptyMap<String, Int>()) && empty.zeroList == JSONPresence.Value(emptyList<Int>()) && empty.rawOptional == JSONPresence.Missing)
- check(decoded.required == null && decoded.list == null && decoded.bytes?.contentEquals(byteArrayOf(0,1,-1)) == true && decoded.lookup?.get("nil") == null && decoded.container == JSONPresence.Null && decoded.zeroList == JSONPresence.Null && decoded.rawOptional == JSONPresence.Null && decoded.c == "c" && decoded.tree.children?.get(0)?.children?.size == 1 && decoded.pointerZero == 0)
+ val full = json.decodeFromString<testJSONWire>(java.io.File(args[1]).readText())
+ check(decoded.required == null && decoded.list.isEmpty() && decoded.bytes.contentEquals(byteArrayOf(0,1,-1)) && decoded.namedBytes.isEmpty() && decoded.hash.contentEquals(byteArrayOf(0,1,-1)) && decoded.raw == null && decoded.lookup.containsKey("nil") && decoded.lookup["nil"] == null && decoded.container == null && decoded.pointerZero == 0 && decoded.zeroList?.isEmpty() == true && decoded.rawOptional == null && decoded.rawZero == JSONPresence.Null && decoded.emptyable == null && decoded.c == "c" && decoded.tree.children?.get(0)?.children?.size == 1) { "zero values changed" }
+ check(full.omitted == "o" && full.container == mapOf("x" to 2) && full.zeroList == listOf(1) && full.rawOptional != null && full.rawZero is JSONPresence.Value && full.emptyable?.note == "n") { "values changed" }
  val encoded = json.parseToJsonElement(json.encodeToString(decoded)).jsonObject
- check(encoded.containsKey("required") && encoded["required"].toString() == "null" && encoded["bytes"].toString() == "\"AAH/\"" && encoded["container"].toString() == "null" && encoded["zeroList"].toString() == "null" && encoded["rawOptional"].toString() == "null" && !encoded.containsKey("omitted"))
- val missing = json.decodeFromString<testJSONWire>("""{"required":null,"list":null,"bytes":null,"namedBytes":null,"raw":null,"lookup":null,"c":"c","decoder":"decoder","encoder":"encoder","CodingKeys":"keys","tree":{}}""")
- check(missing.container == JSONPresence.Missing)
- val populated = missing.copy(container=JSONPresence.Value(mapOf("x" to 2)))
- check(json.decodeFromString<testJSONWire>(json.encodeToString(populated)).container == JSONPresence.Value(mapOf("x" to 2)))
- check(runCatching { json.decodeFromString<testJSONWire>("""{"list":null,"bytes":null,"namedBytes":null,"raw":null,"lookup":null,"c":"c","decoder":"decoder","encoder":"encoder","CodingKeys":"keys","tree":{}}""") }.isFailure)
+ check(encoded["required"].toString() == "null" && encoded["bytes"].toString() == "\"AAH/\"" && encoded["hash"].toString() == "\"AAH/\"" && encoded["rawZero"].toString() == "null" && !encoded.containsKey("container") && !encoded.containsKey("rawOptional") && !encoded.containsKey("omitted") && !encoded.containsKey("emptyable")) { "encoding changed" }
+ check(json.decodeFromString<testJSONWire>(json.encodeToString(full)).container == mapOf("x" to 2)) { "round trip changed" }
+ val obj = json.parseToJsonElement(payload).jsonObject
+ for (key in listOf("required", "list", "raw")) {
+  check(runCatching { json.decodeFromJsonElement<testJSONWire>(JsonObject(obj - key)) }.isFailure) { "missing $key accepted" }
+ }
+ check(runCatching { json.decodeFromString<testJSONWire>(payload.replace("\"list\":[]", "\"list\":null")) }.isFailure) { "null list accepted" }
 }
 `)
-		runKotlin(t, dir, "wirecheck.WireTestKt", []string{"Types.kt", "WireTest.kt"}, filepath.Join(root, "payload.json"), filepath.Join(root, "empty.json"))
+		runKotlin(t, dir, "wirecheck.WireTestKt", []string{"Types.kt", "WireTest.kt"}, filepath.Join(root, "payload.json"), filepath.Join(root, "full.json"))
 	})
 	t.Run("Swift", func(t *testing.T) {
 		t.Parallel()
@@ -488,28 +535,30 @@ fun main(args: Array<String>) {
 @main struct WireTest {
  static func main() throws {
   let decoder = JSONDecoder(); let encoder = JSONEncoder()
-  let decoded = try decoder.decode(testJSONWire.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
-  let empty = try decoder.decode(testJSONWire.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
-  guard empty.list?.isEmpty == true && empty.bytes?.isEmpty == true && empty.namedBytes?.isEmpty == true && empty.lookup?.isEmpty == true, case .value(let map) = empty.container, map.isEmpty, case .value(let list) = empty.zeroList, list.isEmpty, case .missing = empty.rawOptional else { fatalError("empty contract") }
-  guard decoded.required == nil && decoded.list == nil && decoded.bytes == Data([0,1,255]) && decoded.pointerZero == 0 && decoded.c == "c" && decoded.decoder == "decoder" && decoded.encoder == "encoder" && decoded.CodingKeys == "keys" && decoded.tree.children?.first?.children?.count == 1, case .null = decoded.container, case .null = decoded.zeroList, case .null = decoded.rawOptional else { fatalError("null contract") }
+  let payload = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+  let decoded = try decoder.decode(testJSONWire.self, from: payload)
+  let full = try decoder.decode(testJSONWire.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+  guard decoded.required == nil && decoded.list.isEmpty && decoded.bytes == Data([0,1,255]) && decoded.namedBytes.isEmpty && decoded.hash == Data([0,1,255]) && decoded.raw == nil && decoded.lookup.keys.contains("nil") && decoded.container == nil && decoded.pointerZero == 0 && decoded.zeroList?.isEmpty == true && decoded.rawOptional == nil && decoded.emptyable == nil && decoded.c == "c" && decoded.decoder == "decoder" && decoded.encoder == "encoder" && decoded.CodingKeys == "keys" && decoded.tree.children?.first?.children?.count == 1, case .null = decoded.rawZero else { fatalError("zero contract") }
+  guard full.omitted == "o" && full.container?["x"] == 2 && full.zeroList == [1] && full.rawOptional != nil && full.emptyable?.note == "n", case .value = full.rawZero else { fatalError("value contract") }
   let encoded = try JSONSerialization.jsonObject(with: encoder.encode(decoded)) as! [String: Any]
-  guard encoded["required"] is NSNull && encoded["container"] is NSNull && encoded["zeroList"] is NSNull && encoded["rawOptional"] is NSNull && encoded["c"] as? String == "c" && encoded["omitted"] == nil else { fatalError("encode contract") }
-  let missing = try decoder.decode(testJSONWire.self, from: Data(#"{"required":null,"list":null,"bytes":null,"namedBytes":null,"raw":null,"lookup":null,"c":"c","decoder":"decoder","encoder":"encoder","CodingKeys":"keys","tree":{}}"#.utf8))
-  guard case .missing = missing.container else { fatalError("missing contract") }
-  let populated = testJSONWire(required: nil, list: nil, bytes: nil, namedBytes: nil, raw: nil, lookup: nil, container: .value(["x": 2]), c: "c", decoder: "decoder", encoder: "encoder", CodingKeys: "keys", tree: testRecursiveTree())
-  let roundTrip = try decoder.decode(testJSONWire.self, from: encoder.encode(populated))
-  guard case .value(let value) = roundTrip.container, value["x"] == 2 else { fatalError("value contract") }
-  do { _ = try decoder.decode(testJSONWire.self, from: Data(#"{"list":null,"bytes":null,"namedBytes":null,"raw":null,"lookup":null,"c":"c","decoder":"decoder","encoder":"encoder","CodingKeys":"keys","tree":{}}"#.utf8)); fatalError("missing required accepted") } catch {}
+  guard encoded["required"] is NSNull && encoded["rawZero"] is NSNull && encoded["container"] == nil && encoded["rawOptional"] == nil && encoded["omitted"] == nil && encoded["emptyable"] == nil && encoded["bytes"] as? String == "AAH/" && encoded["c"] as? String == "c" else { fatalError("encode contract") }
+  for key in ["required", "list", "raw"] {
+   var object = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
+   object.removeValue(forKey: key)
+   do { _ = try decoder.decode(testJSONWire.self, from: JSONSerialization.data(withJSONObject: object)); fatalError("missing \(key) accepted") } catch {}
+  }
+  let nullList = String(decoding: payload, as: UTF8.self).replacingOccurrences(of: "\"list\":[]", with: "\"list\":null")
+  do { _ = try decoder.decode(testJSONWire.self, from: Data(nullList.utf8)); fatalError("null list accepted") } catch {}
  }
 }
 `)
-		runSwift(t, dir, []string{"Types.swift", "WireTest.swift"}, filepath.Join(root, "payload.json"), filepath.Join(root, "empty.json"))
+		runSwift(t, dir, []string{"Types.swift", "WireTest.swift"}, filepath.Join(root, "payload.json"), filepath.Join(root, "full.json"))
 	})
 }
 
 func testCustomSourceClients(t *testing.T) {
 	t.Parallel()
-	payload, err := json.Marshal(testMetaEnvelope{Meta: testCustomMeta{Kind: "event", Identity: testMetaIdentity{Name: "client"}, Extra: map[string]any{"future": map[string]any{"enabled": true}}}})
+	payload, err := jsonv2.Marshal(testMetaEnvelope{Meta: testCustomMeta{Kind: "event", Identity: testMetaIdentity{Name: "client"}, Extra: map[string]any{"future": map[string]any{"enabled": true}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,17 +645,210 @@ fun main(args: Array<String>) {
 	})
 }
 
+// testTimeClients round-trips times and durations between each generated
+// client and a Go server: the server checks the request against the values
+// the client sends and returns them, and the client checks the response. A
+// time decoded as an integer of milliseconds or a Date of another epoch fails
+// either check. The Kotlin client sends values with sub-millisecond parts,
+// which it rounds half away from zero.
+func testTimeClients(t *testing.T) {
+	t.Parallel()
+	presence := new(apitime.UnixMilli(3))
+	want := testTimes{
+		At: apitime.UnixMilli(1700000000123), Took: apitime.Milliseconds(1500), Presence: &presence,
+		List: []apitime.Time{apitime.UnixMilli(-1500), {}, apitime.UnixMilli(1)}, Maybe: []*apitime.Time{nil, new(apitime.UnixMilli(-1))},
+		ByName: map[string]apitime.Time{"a": apitime.UnixMilli(1000)}, Spans: map[string]apitime.Duration{"a": apitime.Milliseconds(-1)},
+		Entry: testTimeEntry{At: apitime.UnixMilli(1)}, Entries: []testTimeEntry{{At: apitime.UnixMilli(2)}},
+	}
+	wantList := testTimeList{apitime.UnixMilli(-1500), apitime.UnixMilli(1)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/now":
+			var since apitime.Time
+			var took apitime.Duration
+			if err := since.UnmarshalText([]byte(r.URL.Query().Get("since"))); err != nil || since != apitime.UnixMilli(1700000000123) {
+				t.Errorf("since = %d, %v; query %s", since, err, r.URL.RawQuery)
+			}
+			if err := took.UnmarshalText([]byte(r.URL.Query().Get("took"))); err != nil || took != apitime.Milliseconds(-1500) {
+				t.Errorf("took = %d, %v; query %s", took, err, r.URL.RawQuery)
+			}
+			if err := jsonv2.MarshalWrite(w, &since); err != nil {
+				t.Errorf("encode time: %v", err)
+			}
+		case r.URL.Path == "/ticks":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: span\ndata: -1.5\n\ndata: 1.5\n\n"))
+		case r.URL.Path == "/list":
+			var got testTimeList
+			if err := jsonv2.UnmarshalRead(r.Body, &got); err != nil || !slices.Equal(got, wantList) {
+				t.Errorf("list = %v, %v; want %v", got, err, wantList)
+			}
+			if err := jsonv2.MarshalWrite(w, got); err != nil {
+				t.Errorf("encode list: %v", err)
+			}
+		case r.Method == http.MethodGet:
+			if err := jsonv2.MarshalWrite(w, []testTimeEntry{{At: apitime.UnixMilli(-1500)}}); err != nil {
+				t.Errorf("encode entries: %v", err)
+			}
+		default:
+			var got testTimes
+			if err := jsonv2.UnmarshalRead(r.Body, &got); err != nil {
+				t.Errorf("decode times: %v", err)
+				http.Error(w, "invalid", http.StatusBadRequest)
+				return
+			}
+			if diff := cmp.Diff(want, got, cmpopts.EquateComparable(apitime.Time{}, apitime.Duration{})); diff != "" {
+				t.Errorf("request (-want +got):\n%s", diff)
+				http.Error(w, "unexpected", http.StatusBadRequest)
+				return
+			}
+			if err := jsonv2.MarshalWrite(w, got); err != nil {
+				t.Errorf("encode times: %v", err)
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	generate := func(t *testing.T, lang Language) string {
+		typ := reflect.TypeFor[testTimes]()
+		list := reflect.TypeFor[testTimeList]()
+		cfg := apispec.Config[string]{
+			SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}},
+			KotlinPackage:   "timecheck",
+			ExtraSeeds:      []reflect.Type{reflect.TypeFor[testSSEError]()},
+			ErrorModel:      apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSMessageExpr: "err.message", TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"},
+			Routes: []apispec.Route{
+				{Name: "echo", Method: http.MethodPost, Path: "/times", Req: typ, Resp: typ},
+				{Name: "entries", Method: http.MethodGet, Path: "/times", Resp: reflect.TypeFor[testTimeEntry](), IsArray: true},
+				{Name: "list", Method: http.MethodPost, Path: "/list", Req: list, Resp: list},
+				{Name: "now", Method: http.MethodGet, Path: "/now", Query: reflect.TypeFor[testTimeQuery](), Resp: reflect.TypeFor[apitime.Time]()},
+				{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apitime.Time](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "span", Handler: "onSpan", Resp: reflect.TypeFor[apitime.Duration]()}}},
+			},
+		}
+		if lang == TypeScript {
+			// SSE payloads convert in the validators instead; Kotlin and
+			// Swift reject a slice SSE root.
+			cfg.Routes = append(cfg.Routes, apispec.Route{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, apispec.Route{Name: "lists", Path: "/lists", Resp: list, IsSSE: true})
+		}
+		root := t.TempDir()
+		api := NewAPI(root, "TimeSDK", NewVersion("v1", ".", cfg))
+		api.Languages = []Language{lang}
+		if err := api.Generate(); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	payload, err := jsonv2.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("TypeScript", func(t *testing.T) {
+		t.Parallel()
+		root := generate(t, TypeScript)
+		runTypeScript(t, filepath.Join(root, "ts", "v1"), fmt.Sprintf(`import { createApiClient } from "./api.gen";
+import { validateDuration, validateTime, validatetestTimeList, validatetestTimes } from "./validate.gen";
+import type { testTimes } from "./types.gen";
+declare const process: { argv: string[] };
+const ms = (d: Date | null | undefined) => d instanceof Date ? d.getTime() : d;
+function check(v: testTimes, what: string) {
+  const got = JSON.stringify([ms(v.at), v.took, v.expires, "optional" in v, ms(v.presence), v.list.map(ms), v.maybe.map(ms), ms(v.byName.a), v.spans.a, ms(v.entry.at), v.entries.map((e) => ms(e.at))]);
+  if (got !== '[1700000000123,1.5,null,false,3,[-1500,0,1],[null,-1],1000,-0.001,1,[2]]') throw new Error(what + ": " + got);
+}
+async function main() {
+  const client = createApiClient((url, init) => fetch(process.argv[2] + url, init));
+  const sent: testTimes = { at: new Date(1700000000123), took: 1.5, expires: null, presence: new Date(3), list: [new Date(-1500), new Date(0), new Date(1)], maybe: [null, new Date(-1)], byName: { a: new Date(1000) }, spans: { a: -0.001 }, entry: { at: new Date(1) }, entries: [{ at: new Date(2) }] };
+  check(await client.echo(sent), "response");
+  const entries = await client.entries();
+  if (entries.length !== 1 || entries[0].at.getTime() !== -1500) throw new Error("array response");
+  const list = await client.list([new Date(-1500), new Date(1)]);
+  if (JSON.stringify(list.map(ms)) !== "[-1500,1]") throw new Error("list response");
+  if ((await client.now({ since: new Date(1700000000123), took: -1.5 })).getTime() !== 1700000000123) throw new Error("time response");
+  check(validatetestTimes(JSON.parse(%[1]q)), "validator");
+  if (validatetestTimes({ ...JSON.parse(%[1]q), at: 0.0005 }).at.getTime() !== 1) throw new Error("validator rounding");
+  if (JSON.stringify(validatetestTimeList([-1.5, 0.001]).map(ms)) !== "[-1500,1]") throw new Error("list validator");
+  if (validateTime(1.5).getTime() !== 1500 || validateDuration(-1.5) !== -1.5) throw new Error("time validators");
+}
+main().catch((e) => { console.error(e); throw e; });
+`, payload), server.URL)
+	})
+	t.Run("Kotlin", func(t *testing.T) {
+		t.Parallel()
+		root := generate(t, Kotlin)
+		dir := filepath.Join(root, "kotlin", "src", "main", "kotlin", "timecheck")
+		writeSource(t, dir, "Runtime.kt", `package timecheck
+import kotlin.time.Duration.Companion.microseconds
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+fun main(args: Array<String>) = runBlocking {
+    fun at(ms: Long) = Instant.fromEpochMilliseconds(ms)
+    val half = 500.microseconds
+    val http = okhttp3.OkHttpClient()
+    try {
+        val client = ApiClient(baseURL = args[0], httpClient = http)
+        val want = testTimes(at = at(1700000000123), took = 1500.milliseconds, expires = null, presence = JSONPresence.Value(at(3)), list = listOf(at(-1500), at(0), at(1)), maybe = listOf(null, at(-1)), byName = mapOf("a" to at(1000)), spans = mapOf("a" to (-1).milliseconds), entry = testTimeEntry(at = at(1)), entries = listOf(testTimeEntry(at = at(2))))
+        // Each sub-millisecond part rounds half away from zero.
+        val sent = want.copy(at = at(1700000000123) - half, took = 1500.milliseconds - half, list = listOf(at(-1500) + half, at(0) + half - 1.microseconds, at(1) - half), spans = mapOf("a" to -half))
+        check(client.echo(sent) == want) { "response" }
+        check(client.entries() == listOf(testTimeEntry(at = at(-1500)))) { "array response" }
+        check(client.list(listOf(at(-1500), at(1) - half)) == listOf(at(-1500), at(1))) { "list response" }
+        check(client.now(testTimeQueryQuery(since = at(1700000000123) - half, took = (-1500).milliseconds - half + 1.microseconds)) == at(1700000000123)) { "time response" }
+        var span: kotlin.time.Duration? = null
+        check(client.ticks(onSpan = { span = it }).first() == at(1500) && span == (-1500).milliseconds) { "events" }
+        check(Json.decodeFromString(testTimeEntry.serializer(), """{"at":0.0005}""").at == at(1)) { "rounding" }
+        check(Json.decodeFromString(testTimeEntry.serializer(), """{"at":-0.0005}""").at == at(-1)) { "negative rounding" }
+    } finally {
+        http.dispatcher.executorService.shutdown()
+        http.connectionPool.evictAll()
+    }
+}
+`)
+		runKotlin(t, dir, "timecheck.RuntimeKt", []string{"ApiClient.kt", "Types.kt", "Runtime.kt"}, server.URL)
+	})
+	t.Run("Swift", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS != "linux" {
+			t.Skip("the fixture supplies Linux byte transport")
+		}
+		root := generate(t, Swift)
+		dir := filepath.Join(root, "swift", "Sources", "TimeSDKV1")
+		writeSource(t, dir, "Runtime.swift", `import Foundation
+@main struct Run {
+ static func main() async throws {
+  func at(_ ms: Double) -> Date { Date(timeIntervalSince1970: ms / 1000) }
+  let client = ApiClient(baseURL: CommandLine.arguments[1])
+  let sent = testTimes(at: at(1700000000123), took: 1.5, expires: nil, optional: nil, presence: .value(at(3)), list: [at(-1500), at(0), at(1)], maybe: [nil, at(-1)], byName: ["a": at(1000)], spans: ["a": -0.001], entry: testTimeEntry(at: at(1)), entries: [testTimeEntry(at: at(2))])
+  let got = try await client.echo(req: sent)
+  guard got.at == sent.at, got.took == 1.5, got.expires == nil, got.optional == nil, case .value(let presence) = got.presence, presence == at(3), got.list == sent.list, got.maybe == sent.maybe, got.byName == sent.byName, got.spans == sent.spans, got.entry.at == at(1), got.entries.map(\.at) == [at(2)] else { fatalError("response \(got)") }
+  let entries = try await client.entries()
+  guard entries.map(\.at) == [at(-1500)] else { fatalError("array response") }
+  guard try await client.list(req: [at(-1500), at(1)]) == [at(-1500), at(1)] else { fatalError("list response") }
+  guard try await client.now(query: testTimeQueryQuery(since: at(1700000000123), took: -1.5)) == at(1700000000123) else { fatalError("time response") }
+  // The fixture transport serves no SSE route of this server; ticks decodes
+  // with the decoder of now.
+  _ = client.ticks(onSpan: { _ in })
+  // Each Date is in seconds since the Unix epoch, whatever the date strategy.
+  let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+  guard try decoder.decode(testTimeEntry.self, from: Data(#"{"at":0.0005}"#.utf8)).at == at(1) else { fatalError("rounding") }
+ }
+}
+`)
+		runSwift(t, dir, []string{"ApiClient.swift", "Types.swift", "Runtime.swift", swiftTransport(t)}, server.URL)
+	})
+}
+
 // testMCPClients exercises a generic JSON-RPC route whose request and response
 // fields are optional (presence) or required.
 func testMCPClients(t *testing.T) {
 	t.Parallel()
-	params, err := json.Marshal(struct {
+	params, err := jsonv2.Marshal(struct {
 		Meta mcpschematest.RequestMeta `json:"_meta"`
 	}{Meta: mcpschematest.RequestMeta{ProtocolVersion: "2026-07-28", ClientInfo: mcpschematest.Implementation{Name: "client", Version: "1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := json.Marshal(mcpschematest.JSONRPCRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: mcpschematest.MethodDiscovery, Params: params})
+	request, err := jsonv2.Marshal(mcpschematest.JSONRPCRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: mcpschematest.MethodDiscovery, Params: params})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +902,7 @@ func testMCPClients(t *testing.T) {
 					return
 				}
 				var request mcpschematest.JSONRPCRequest
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				if err := jsonv2.UnmarshalRead(r.Body, &request); err != nil {
 					t.Errorf("decode request: %v", err)
 					http.Error(w, "invalid", http.StatusBadRequest)
 					return
@@ -668,14 +910,14 @@ func testMCPClients(t *testing.T) {
 				var params struct {
 					Meta mcpschematest.RequestMeta `json:"_meta"`
 				}
-				if err := json.Unmarshal(request.Params, &params); err != nil || request.JSONRPC != "2.0" || request.Method != mcpschematest.MethodDiscovery || len(request.ID) == 0 || string(request.ID) == "null" || params.Meta.ProtocolVersion != "2026-07-28" || params.Meta.ClientInfo.Name == "" {
+				if err := jsonv2.Unmarshal(request.Params, &params); err != nil || request.JSONRPC != "2.0" || request.Method != mcpschematest.MethodDiscovery || len(request.ID) == 0 || string(request.ID) == "null" || params.Meta.ProtocolVersion != "2026-07-28" || params.Meta.ClientInfo.Name == "" {
 					t.Errorf("invalid request: %#v, params %#v, err %v", request, params, err)
 					http.Error(w, "request", http.StatusBadRequest)
 					return
 				}
 				if r.Header.Get("Accept") == "text/event-stream" {
 					w.Header().Set("Content-Type", "text/event-stream")
-					payload, err := json.Marshal(mcpschematest.JSONRPCNotification{JSONRPC: "2.0", Method: "notification"})
+					payload, err := jsonv2.Marshal(mcpschematest.JSONRPCNotification{JSONRPC: "2.0", Method: "notification"})
 					if err != nil {
 						t.Error(err)
 						return
@@ -691,7 +933,7 @@ func testMCPClients(t *testing.T) {
 					<-r.Context().Done()
 					return
 				}
-				if err := json.NewEncoder(w).Encode(mcpschematest.JSONRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpschematest.ServerDiscoverResult{Instructions: "ready"}}); err != nil {
+				if err := jsonv2.MarshalWrite(w, mcpschematest.JSONRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpschematest.ServerDiscoverResult{Instructions: "ready"}}); err != nil {
 					t.Error(err)
 				}
 			}))
@@ -716,7 +958,6 @@ func testMCPClients(t *testing.T) {
 				source := string(data)
 				if tc.required {
 					source = strings.ReplaceAll(source, "JSONRPCRequest", "RequiredRequest")
-					source = strings.ReplaceAll(source, `result is JSONPresence.Value && result.value.jsonObject`, `result != null && result.jsonObject`)
 				}
 				writeSource(t, dir, "MCPClient.kt", source)
 				runKotlin(t, dir, "mcpcheck.MCPClientKt", []string{"ApiClient.kt", "Types.kt", "MCPClient.kt"}, server.URL, requestFile)
@@ -903,7 +1144,7 @@ var (
 	requestKeyRE = regexp.MustCompile(`^"[A-Za-z0-9_-]{22}"$`)
 )
 
-// testTypedQueryClients sends typed queries, nullable roots, and byte roots
+// testTypedQueryClients sends typed queries, container roots, and byte roots
 // from each generated client to one server that checks the encoded request.
 func testTypedQueryClients(t *testing.T) {
 	t.Parallel()
@@ -987,7 +1228,7 @@ func testTypedQueryClients(t *testing.T) {
 							http.Error(w, "bad header", http.StatusBadRequest)
 							return
 						}
-						if err := json.NewEncoder(w).Encode(testRootBytes{0, 1, 255}); err != nil {
+						if err := jsonv2.MarshalWrite(w, testRootBytes{0, 1, 255}); err != nil {
 							t.Errorf("encode bytes: %v", err)
 						}
 						return
@@ -1008,13 +1249,13 @@ func testTypedQueryClients(t *testing.T) {
 						value = new([]testSDKEvent)
 					}
 					if r.Method == http.MethodPost {
-						if err := json.NewDecoder(r.Body).Decode(value); err != nil {
+						if err := jsonv2.UnmarshalRead(r.Body, value); err != nil {
 							t.Errorf("root body: %v", err)
 							http.Error(w, "invalid", http.StatusBadRequest)
 							return
 						}
 					}
-					if err := json.NewEncoder(w).Encode(value); err != nil {
+					if err := jsonv2.MarshalWrite(w, value); err != nil {
 						t.Errorf("encode root: %v", err)
 					}
 					return
@@ -1038,7 +1279,7 @@ func testTypedQueryClients(t *testing.T) {
 				switch {
 				case r.URL.Path == "/reuse":
 					var body map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					if err := jsonv2.UnmarshalRead(r.Body, &body); err != nil {
 						t.Errorf("decode reuse body: %v", err)
 						http.Error(w, "bad body", http.StatusBadRequest)
 						return
@@ -1058,7 +1299,7 @@ func testTypedQueryClients(t *testing.T) {
 					}
 				case r.Method == http.MethodPost:
 					var body testSDKEvent
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Kind != "request" || r.Header.Get("X-Test") != "expected" {
+					if err := jsonv2.UnmarshalRead(r.Body, &body); err != nil || body.Kind != "request" || r.Header.Get("X-Test") != "expected" {
 						t.Errorf("body/headers: %v, %+v, %v", err, body, r.Header)
 						http.Error(w, "bad body", http.StatusBadRequest)
 						return

@@ -261,10 +261,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": [
-                    "array",
-                    "null"
-                  ],
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/testOpenAPIItem"
                   }
@@ -300,14 +297,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/testOpenAPIItems"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/components/schemas/testOpenAPIItems"
               }
             }
           }
@@ -318,14 +308,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/testOpenAPIItems"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/testOpenAPIItems"
                 }
               }
             }
@@ -413,20 +396,10 @@
             "contentEncoding": "base64"
           },
           "children": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/testOpenAPIItems"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/testOpenAPIItems"
           },
           "clear": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "type": "string"
             }
@@ -434,6 +407,25 @@
           "count": {
             "type": "integer",
             "format": "int32"
+          },
+          "expires": {
+            "description": "Expires is null without an expiry.",
+            "allOf": [
+              {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Seconds since the Unix epoch, with millisecond precision."
+              }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "description": "Seconds since the Unix epoch, with millisecond precision."
+            }
           },
           "id": {
             "type": "string",
@@ -446,14 +438,7 @@
             }
           },
           "levels": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/testOpenAPILevels"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/testOpenAPILevels"
           },
           "meta": {
             "anyOf": [
@@ -477,10 +462,7 @@
             "$ref": "#/components/schemas/testOpenAPIBase"
           },
           "ranks": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "type": [
                 "integer",
@@ -502,16 +484,18 @@
             "description": "State selects the lifecycle\nstage, a | b.\n\n# Stages\n\nValues:\n  - ready\n  - done\n\nSee [RFC 9110].\n\n\tstage := a | b\n\t\tif <x>\n\nEmpty means ready.\n\n[RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110"
           },
           "tags": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "type": "string"
             }
           },
+          "took": {
+            "type": "number",
+            "description": "Seconds, with millisecond precision."
+          },
           "updated": {
-            "description": "RFC 3339 timestamp"
+            "type": "number",
+            "description": "Seconds since the Unix epoch, with millisecond precision."
           }
         },
         "required": [
@@ -521,6 +505,8 @@
           "ratio",
           "tags",
           "updated",
+          "expires",
+          "history",
           "note",
           "children",
           "ranks",

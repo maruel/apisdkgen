@@ -18,7 +18,7 @@ fun main(args: Array<String>) = runBlocking {
         val req = json.decodeFromString<JSONRPCRequest>(java.io.File(args[1]).readText())
         val headers = mapOf("Mcp-Method" to "server/discover", "Mcp-Protocol-Version" to "2026-07-28")
         val result = client.mcp(req, headers).result
-        check(result is JSONPresence.Value && result.value.jsonObject.getValue("instructions").jsonPrimitive.content == "ready")
+        check(result != null && result.jsonObject.getValue("instructions").jsonPrimitive.content == "ready")
         val event = client.stream("", "POST", json.encodeToString(req), headers) { json.decodeFromString<JSONRPCNotification>(it) }.first()
         check(event.method == "notification")
         check(client.stream("/empty-stream", "POST") { it }.first() == "empty-ok")

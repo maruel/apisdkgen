@@ -2,6 +2,34 @@
 import type { testEmbeddedQueryRequest, testGeneratedErrorCode, testGeneratedErrorResponse, testOpenAPIBase, testOpenAPIItem, testOpenAPIItems } from "./types.gen";
 import { validatetestOpenAPIBase, validatetestOpenAPIItem } from "./validate.gen";
 
+/** Replaces Go apitime.Time seconds since the Unix epoch with a Date, rounded to the millisecond. */
+function decodeTime(v: unknown): unknown {
+  return typeof v === "number" ? new Date(Math.round(v * 1000)) : v;
+}
+
+function decodeArray(v: unknown, decode: (v: unknown) => unknown): unknown {
+  return Array.isArray(v) ? v.map((e) => decode(e)) : v;
+}
+
+function decodeObject(v: unknown, fields: [string, (v: unknown) => unknown][]): unknown {
+  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+    for (const [k, decode] of fields) {
+      if (Object.prototype.hasOwnProperty.call(v, k)) Object.defineProperty(v, k, { value: decode((v as Record<string, unknown>)[k]), enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return v;
+}
+
+function decodetestOpenAPIItem(v: unknown): unknown {
+  return decodeObject(v, [["updated", decodeTime], ["expires", decodeTime], ["history", (v) => decodeArray(v, decodeTime)], ["children", (v) => decodeArray(v, decodetestOpenAPIItem)]]);
+}
+
+/** Writes each Date as Go apitime.Time seconds since the Unix epoch. */
+function encodeTime(this: unknown, key: string, value: unknown): unknown {
+  const raw = (this as Record<string, unknown>)[key];
+  return raw instanceof Date ? raw.getTime() / 1000 : value;
+}
+
 export interface WatchHandlers {
   onMessage: (event: testOpenAPIItem) => void;
   // Decode and callback failures are reported here; the EventSource stays open.
@@ -30,7 +58,7 @@ function randomID(): string {
 }
 
 function makeRequester(fetchFn: FetchFn) {
-  return async function request<T>(method: string, path: string, body: unknown, headers: Record<string, string> | undefined, callerSignal?: AbortSignal): Promise<T> {
+  return async function request<T>(method: string, path: string, body: unknown, headers: Record<string, string> | undefined, callerSignal?: AbortSignal, decode?: (v: unknown) => unknown): Promise<T> {
     const deadline = AbortSignal.timeout(60_000);
     const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
     signal.throwIfAborted();
@@ -39,7 +67,7 @@ function makeRequester(fetchFn: FetchFn) {
     const ids: Record<string, string> = { "X-Request-ID": randomID() };
     if (method !== "GET" && method !== "HEAD") ids["Idempotency-Key"] = `"${randomID()}"`;
     const init: RequestInit = { method, headers: { "Content-Type": "application/json", ...ids, ...headers }, signal };
-    if (body !== undefined) init.body = JSON.stringify(body);
+    if (body !== undefined) init.body = JSON.stringify(body, encodeTime);
     const res = await fetchFn(path, init);
     if (!res.ok) {
       // A body that is not the error model, such as a proxy's plain-text 429, keeps its status.
@@ -56,7 +84,8 @@ function makeRequester(fetchFn: FetchFn) {
       }
       throw e;
     }
-    return res.json() as Promise<T>;
+    const value: unknown = await res.json();
+    return (decode ? decode(value) : value) as T;
   };
 }
 
@@ -70,17 +99,17 @@ export function createApiClient(fetchFn: FetchFn = (globalThis as any).fetch.bin
      * getRootItem returns the item
      * outside any workspace.
      */
-    getRootItem: (signal?: AbortSignal): Promise<testOpenAPIItem> => request<testOpenAPIItem>("GET", "/item", undefined, undefined, signal),
-    tunnel: (signal?: AbortSignal): Promise<testOpenAPIItem> => request<testOpenAPIItem>("CONNECT", "/tunnel", undefined, undefined, signal),
-    call: (req: testOpenAPIBase, signal?: AbortSignal): Promise<testOpenAPIItem> => request<testOpenAPIItem>("POST", "", req, undefined, signal),
+    getRootItem: (signal?: AbortSignal): Promise<testOpenAPIItem> => request<testOpenAPIItem>("GET", "/item", undefined, undefined, signal, decodetestOpenAPIItem),
+    tunnel: (signal?: AbortSignal): Promise<testOpenAPIItem> => request<testOpenAPIItem>("CONNECT", "/tunnel", undefined, undefined, signal, decodetestOpenAPIItem),
+    call: (req: testOpenAPIBase, signal?: AbortSignal): Promise<testOpenAPIItem> => request<testOpenAPIItem>("POST", "", req, undefined, signal, decodetestOpenAPIItem),
     workspace: (ws: string) => ({
     /** listItems returns the workspace's items. */
-    listItems: (cursor: string, filter: string, signal?: AbortSignal): Promise<testOpenAPIItem[] | null> => request<testOpenAPIItem[] | null>("GET", `/workspaces/${encodeURIComponent(ws)}/items?cursor=${encodeURIComponent(cursor)}&filter=${encodeURIComponent(filter)}`, undefined, undefined, signal),
-    putItems: (req: testOpenAPIItems | null, signal?: AbortSignal): Promise<testOpenAPIItems | null> => request<testOpenAPIItems | null>("PUT", `/workspaces/${encodeURIComponent(ws)}/items`, req, undefined, signal),
+    listItems: (cursor: string, filter: string, signal?: AbortSignal): Promise<testOpenAPIItem[]> => request<testOpenAPIItem[]>("GET", `/workspaces/${encodeURIComponent(ws)}/items?cursor=${encodeURIComponent(cursor)}&filter=${encodeURIComponent(filter)}`, undefined, undefined, signal, (v) => decodeArray(v, decodetestOpenAPIItem)),
+    putItems: (req: testOpenAPIItems, signal?: AbortSignal): Promise<testOpenAPIItems> => request<testOpenAPIItems>("PUT", `/workspaces/${encodeURIComponent(ws)}/items`, req, undefined, signal, (v) => decodeArray(v, decodetestOpenAPIItem)),
     getItem: (query: testEmbeddedQueryRequest, signal?: AbortSignal): Promise<testOpenAPIItem> => {
       const search = new URLSearchParams();
       if (query["limit"] !== undefined && query["limit"] !== null) search.set("limit", String(query["limit"]));
-      return request<testOpenAPIItem>("GET", `/workspaces/${encodeURIComponent(ws)}/item` + (search.size ? `?${search}` : ""), undefined, undefined, signal);
+      return request<testOpenAPIItem>("GET", `/workspaces/${encodeURIComponent(ws)}/item` + (search.size ? `?${search}` : ""), undefined, undefined, signal, decodetestOpenAPIItem);
     },
     watch: (handlers: WatchHandlers): EventSource => {
       const es = new EventSource(`/workspaces/${encodeURIComponent(ws)}/events`);

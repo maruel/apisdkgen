@@ -1,16 +1,64 @@
 // Package apispec exposes API SDK and storage schema specification types.
 //
-// SDK JSON fields follow encoding/json presence and null rules: fields without
-// omitempty or omitzero are required, including nil pointers, slices, and maps
-// encoded as null. Kotlin and Swift use JSONPresence for fields that distinguish
-// omission from null. Ordinary byte slices use Go's base64 string encoding.
-// Custom JSON or text marshalers require a [SpecialType] mapping.
+// # JSON rules
 //
-// Value-struct fields tagged omitempty must also use omitzero or become optional
-// pointers. The json:",string" option, nullable and byte-container native SSE
-// roots, and Swift dictionary keys that do not map to String are unsupported.
-// TypeScript SSE validators support recursive structs but not recursive
-// container aliases. Use a wire-specific DTO or special mapping when needed.
+// SDKs and [JSON] storage schemas describe what encoding/json/v2 with its
+// default options writes and reads; the consumer's servers and readers and
+// writers must use it. A "-" tag hides a field, a tag name renames it, and an
+// embedded struct, or a field with the embed option, contributes its fields;
+// of the fields sharing a name, the only one at the shallowest depth, or the
+// only tagged one there, wins. Names match case-sensitively; a field with the
+// case:ignore option also reads its name in another case or with dashes and
+// underscores, but a schema lists only the name that the writer emits. A nil
+// slice or map encodes as [] or {}, never null. A slice or an array of
+// unnamed bytes is a base64 string, "" when nil. Two fields of one struct
+// sharing a name, an embedded map or jsontext.Value, which holds unknown
+// members, and the string and format options are unsupported. A type with a
+// JSON or text codec needs a [SpecialType] entry; storage describes time.Time
+// and json.RawMessage without one.
+//
+// # Times and durations
+//
+// [apitime.Time] and [apitime.Duration] are built in. They count
+// milliseconds: Go writes a JSON number of seconds with exactly three
+// decimals, such as 1700000000.123, a query parameter holds the same number as
+// text, and TOML holds a number of seconds as described by [TOML]. A reader
+// rounds any number of seconds half away from zero to the millisecond, and so
+// does the Kotlin SDK when it writes. TypeScript maps them to Date and a
+// number of seconds, Kotlin to kotlin.time.Instant and kotlin.time.Duration,
+// and Swift to Date and TimeInterval. Neither type is a map key. SDKs reject
+// time.Time and time.Duration, and storage rejects time.Duration. Storage
+// reads time.Time only in the files, definitions, and fields of the release
+// in the previous Git tag; new ones use apitime.Time. Outside a Git work tree,
+// as for the release comparison, that rule does not apply.
+//
+// # SDK presence and null
+//
+// An SDK type describes what the server writes; the server reads an absent
+// member or null as the zero value. A field without omitempty or omitzero is
+// required, and null only if its value can encode as null: a pointer, an
+// interface, or a [SpecialType] whose mapped types admit any JSON value. An
+// omitempty field is omitted when its value encodes as null, "", [], or {}, so
+// it is never null. Generation rejects omitempty on a JSON field that never
+// encodes so, such as a bool, a number, a non-empty array, or a struct with a
+// required field, and on a discriminated variant payload that may; use
+// omitzero there. A type that only [Route.Query] reaches keeps omitempty, as
+// no JSON encoder writes it. An omitzero field is omitted when its Go value is
+// zero, and null only when a non-zero value encodes as null, such as a pointer
+// to a nil pointer. A [SpecialType] of a string, slice, map, pointer, or
+// interface kind may encode as an empty value, and one of an array kind may
+// only when its length is zero. One of another kind is assumed to do so only
+// when its mapped types admit any JSON value.
+//
+// TypeScript marks an optional field with ? and a nullable one with | null.
+// Kotlin and Swift declare either as a nullable property, and a field that is
+// both as JSONPresence, which distinguishes omission from null.
+//
+// Pointer, slice, and map native SSE roots, embedded pointers, embedded
+// structs outside SDKPackagePaths, and Swift dictionary keys that do not map
+// to String are unsupported. TypeScript SSE validators support recursive
+// structs but not recursive container aliases. Use a wire-specific DTO or
+// special mapping when needed.
 package apispec
 
 import (
@@ -22,6 +70,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/maruel/apisdkgen/apitime"
 )
 
 // ClientErrorModel describes how generated clients extract API error details.
@@ -65,6 +115,7 @@ type Config[C ~string] struct {
 	// values, all optional fields are treated as variant payloads.
 	Discriminated []string
 	ErrorCodes    []ErrorCodeSpec[C]
+	AcceptBreaks  AcceptedBreaks
 }
 
 // Validate checks specification metadata independently of the selected outputs.
@@ -84,6 +135,9 @@ func (c *Config[C]) Validate() error {
 	for i, special := range c.SpecialTypes {
 		if special.Type == nil {
 			return fmt.Errorf("SpecialTypes[%d]: type must not be nil", i)
+		}
+		if err := checkTimeEntry(special.Type); err != nil {
+			return fmt.Errorf("SpecialTypes[%d]: %w", i, err)
 		}
 		if _, ok := specialTypes[special.Type]; ok {
 			return fmt.Errorf("SpecialTypes[%d]: duplicate type %s", i, special.Type)
@@ -129,6 +183,21 @@ func (c *Config[C]) Validate() error {
 		}
 	}
 	return nil
+}
+
+// AcceptedBreaks acknowledges the breaking changes that one API version takes
+// against its release in the Git tag Tag. Breaks lists each message exactly as
+// the release comparison reports it after the version name, such as
+// `route GET /list list: removed`.
+//
+// While Tag is the baseline, the most recent tag reachable from HEAD, the
+// comparison passes only when it reports exactly Breaks: an unlisted break
+// fails, and so does a listed break that no longer occurs. The comparison
+// ignores the list whenever Tag is not the baseline, including a mistyped Tag,
+// so the consumer deletes it once a newer tag becomes the baseline.
+type AcceptedBreaks struct {
+	Tag    string
+	Breaks []string
 }
 
 // ErrorCodeSpec describes an API error code for docs and generated constants.
@@ -312,15 +381,7 @@ type SpecialType struct {
 type Format string
 
 const (
-	// JSON follows encoding/json/v2 with its default options, which the
-	// consumer's readers and writers must use. Field selection follows its
-	// rules: a "-" tag hides a field, a tag name renames it, and an embedded
-	// struct, or a field with the embed option, contributes its fields; of
-	// the fields sharing a name, the only one at the shallowest depth, or the
-	// only tagged one there, wins. Names match case-sensitively; a field with
-	// the case:ignore option also reads its name in another case or with
-	// dashes and underscores, but the schema lists only the name that the
-	// writer emits. A slice or an array of unnamed bytes is a base64 string.
+	// JSON follows the JSON rules of the package documentation.
 	//
 	// The reader decodes an absent key as its zero value, so no field is
 	// required, and null as the zero value, so each field, element, and map
@@ -329,10 +390,8 @@ const (
 	// null: its explicit schema applies verbatim.
 	//
 	// time.Time is an RFC 3339 string or null, and json.RawMessage, the same
-	// type as jsontext.Value, any value; they need no configuration, and an
-	// entry for them replaces that schema. Any other type with a JSON or text
-	// codec needs a SpecialTypes entry. An embedded map or jsontext.Value,
-	// which holds unknown members, and the string option are unsupported.
+	// type as jsontext.Value, any value; an entry for them replaces that
+	// schema. An apitime type is a number or null.
 	JSON Format = "JSON"
 	// TOML follows github.com/pelletier/go-toml/v2 decoding. An absent key
 	// decodes as its zero value, so no field is required, and TOML has no null.
@@ -340,6 +399,14 @@ const (
 	// change decoding. An embedded struct without a tag name is flattened after
 	// the fields of its level, and the first field of a name wins. A byte
 	// slice has no TOML form and needs a SpecialTypes entry.
+	//
+	// An apitime type is a TOML integer or float of seconds, such as
+	// timeout = 1.5, written in plain decimal: underscores, a leading "+",
+	// hexadecimal, octal, binary, inf, and nan fail to load. go-toml/v2 reads
+	// such a number exactly, and also reads the text form as a string. It writes the number only when the encoder
+	// enables its unstable marshaler interface, as in
+	// toml.NewEncoder(w).EnableMarshalerInterface(); toml.Marshal writes a
+	// string, which the schema rejects.
 	TOML Format = "TOML"
 )
 
@@ -369,6 +436,9 @@ func (s *Storage) Validate() error {
 		if special.Type == nil {
 			return fmt.Errorf("SpecialTypes[%d]: type must not be nil", i)
 		}
+		if err := checkTimeEntry(special.Type); err != nil {
+			return fmt.Errorf("SpecialTypes[%d]: %w", i, err)
+		}
 		if _, ok := specials[special.Type]; ok {
 			return fmt.Errorf("SpecialTypes[%d]: duplicate type %s", i, special.Type)
 		}
@@ -387,6 +457,15 @@ func (s *Storage) Validate() error {
 		if slices.Contains(s.Types[:i], t) {
 			return fmt.Errorf("types[%d]: duplicate type %s", i, t)
 		}
+	}
+	return nil
+}
+
+// checkTimeEntry rejects a SpecialTypes entry for t that replaces the built-in
+// apitime mapping.
+func checkTimeEntry(t reflect.Type) error {
+	if t == reflect.TypeFor[apitime.Time]() || t == reflect.TypeFor[apitime.Duration]() {
+		return fmt.Errorf("%s is built in", t)
 	}
 	return nil
 }

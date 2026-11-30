@@ -58,8 +58,16 @@
             "pattern": "^[0-9]+$"
           }
         },
+        "seen": {
+          "type": "number",
+          "description": "Seconds since the Unix epoch, with millisecond precision."
+        },
         "server": {
           "$ref": "#/$defs/testTOMLServer"
+        },
+        "spent": {
+          "type": "number",
+          "description": "Seconds, with millisecond precision."
         },
         "timeout": {
           "type": "integer",

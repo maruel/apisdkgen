@@ -5,6 +5,8 @@ package apispec
 import (
 	"reflect"
 	"testing"
+
+	"github.com/maruel/apisdkgen/apitime"
 )
 
 type testResponse struct{}
@@ -60,6 +62,7 @@ func TestConfig(t *testing.T) {
 				{"schema is not an object", special(func(s *SpecialType) { s.JSONSchema = `[]` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
 				{"schema is null", special(func(s *SpecialType) { s.JSONSchema = `null` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
 				{"nil dependency", special(func(s *SpecialType) { s.Dependencies = []reflect.Type{nil} }), `SpecialTypes[0]: Dependencies[0] must not be nil`},
+				{"apitime.Time", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[apitime.Time]()}} }, `SpecialTypes[0]: apitime.Time is built in`},
 				{"invalid scope name", func(c *Config[string]) { c.ClientScopes = []ClientScope{{Name: "bad-name"}} }, `ClientScopes[0]: invalid name "bad-name"`},
 				{"duplicate scope", func(c *Config[string]) {
 					scope := ClientScope{Name: "ws", PathPrefix: "/ws/{id}", Parameter: "id"}
@@ -187,6 +190,7 @@ func TestStorage(t *testing.T) {
 				{"nil special type", func(s *Storage) { s.SpecialTypes = []SpecialType{{}} }, "SpecialTypes[0]: type must not be nil"},
 				{"duplicate special type", func(s *Storage) { s.SpecialTypes = append(s.SpecialTypes, s.SpecialTypes[0]) }, "SpecialTypes[1]: duplicate type apispec.testCustom"},
 				{"special type without schema", func(s *Storage) { s.SpecialTypes[0].JSONSchema = "" }, "SpecialTypes[0]: JSONSchema of apispec.testCustom must be a JSON object"},
+				{"apitime.Duration", func(s *Storage) { s.SpecialTypes[0].Type = reflect.TypeFor[apitime.Duration]() }, "SpecialTypes[0]: apitime.Duration is built in"},
 				{"no types", func(s *Storage) { s.Types = nil }, "at least one storage type is required"},
 				{"unnamed type", func(s *Storage) { s.Types = []reflect.Type{reflect.TypeFor[[]string]()} }, "types[0]: storage type []string must be named"},
 				{"duplicate type", func(s *Storage) { s.Types = append(s.Types, s.Types[0]) }, "types[1]: duplicate type apispec.testResponse"},

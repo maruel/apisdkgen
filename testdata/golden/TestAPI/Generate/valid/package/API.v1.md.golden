@@ -10,8 +10,8 @@ Type notation: `JSONValue` means any valid JSON value.
 
 | Method | Path | Description | Request | Response |
 |--------|------|-------------|---------|----------|
-| GET | `/workspaces/{ws}/items` | listItems returns the workspace's items. |  | `testOpenAPIItem[] \| null` |
-| PUT | `/workspaces/{ws}/items` |  | `testOpenAPIItems \| null` | `testOpenAPIItems \| null` |
+| GET | `/workspaces/{ws}/items` | listItems returns the workspace's items. |  | `testOpenAPIItem[]` |
+| PUT | `/workspaces/{ws}/items` |  | `testOpenAPIItems` | `testOpenAPIItems` |
 
 ## Workspaces
 
@@ -98,17 +98,20 @@ testOpenAPIItem is one stored item.
 | `count` | `int32` |  | yes |
 | `size` | `uint64` |  |  |
 | `ratio` | `float64` |  | yes |
-| `tags` | `string[] \| null` |  | yes |
+| `tags` | `string[]` |  | yes |
 | `labels` | `Record<string, string>` |  |  |
 | `origin` | `testOpenAPIBase` |  |  |
 | `blob` | `base64 string` |  |  |
 | `meta` | `JSONValue \| null` |  |  |
-| `updated` | `RFC 3339 timestamp` |  | yes |
+| `updated` | `time (seconds)` |  | yes |
+| `expires` | `time (seconds) \| null` | Expires is null without an expiry. | yes |
+| `took` | `duration (seconds)` |  |  |
+| `history` | `time (seconds)[]` |  | yes |
 | `note` | `string \| null` | Note is null until set. | yes |
-| `clear` | `string[] \| null` |  |  |
-| `children` | `testOpenAPIItems \| null` |  | yes |
-| `ranks` | `(int \| null)[] \| null` |  | yes |
-| `levels` | `testOpenAPILevels \| null` |  | yes |
+| `clear` | `string[]` |  |  |
+| `children` | `testOpenAPIItems` |  | yes |
+| `ranks` | `(int \| null)[]` |  | yes |
+| `levels` | `testOpenAPILevels` |  | yes |
 | `Revision` | `int` |  | yes |
 
 ### testEmbeddedQueryRequest

@@ -21,6 +21,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/go-cmp/cmp"
 	"github.com/maruel/apisdkgen/apispec"
+	"github.com/maruel/apisdkgen/apitime"
 )
 
 // testOpenAPIState reports an item's lifecycle.
@@ -63,14 +64,18 @@ type testOpenAPIItem struct {
 	// [RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110
 	State   testOpenAPIState  `json:"state"`
 	Count   int32             `json:"count"`
-	Size    uint64            `json:"size,omitempty"`
+	Size    uint64            `json:"size,omitzero"`
 	Ratio   float64           `json:"ratio"`
 	Tags    []string          `json:"tags"`
 	Labels  map[string]string `json:"labels,omitempty"`
 	Origin  *testOpenAPIBase  `json:"origin,omitempty"`
 	Blob    []byte            `json:"blob,omitempty"`
 	Meta    json.RawMessage   `json:"meta,omitzero"`
-	Updated time.Time         `json:"updated"`
+	Updated apitime.Time      `json:"updated"`
+	// Expires is null without an expiry.
+	Expires *apitime.Time    `json:"expires"`
+	Took    apitime.Duration `json:"took,omitzero"`
+	History []apitime.Time   `json:"history"`
 	// Note is null until set.
 	Note     *string           `json:"note"`
 	Clear    *[]string         `json:"clear,omitempty"`
@@ -121,27 +126,53 @@ type testJSONStringOption struct {
 }
 
 type testJSONPointerEmbed struct {
-	*testOpenAPIBase
+	*ClientScope
 }
 
 type testJSONForeignEmbed struct {
 	apispec.ClientScope
 }
 
+type testOmitEmptyBool struct {
+	Flag bool `json:"flag,omitempty"`
+}
+
+type testOmitEmptyStruct struct {
+	V testOpenAPIBase `json:"v,omitempty"` //nolint:modernize // Exercise the rejected tag.
+}
+
 type testOmitValue struct {
 	Value string `json:"value"`
 }
 
-type testOmitEmptyValue struct {
-	V testOmitValue `json:"v,omitempty"` //nolint:modernize // Exercise the rejected JSON tag.
-}
-
-type testOmitZeroValue struct {
-	V testOmitValue `json:"v,omitempty,omitzero"` //nolint:modernize // Exercise the supported combined tags.
-}
-
 type testOmitEmptyQuery struct {
 	V testOmitValue `json:"v,omitempty" query:"v"` //nolint:modernize // Query-only fields retain omitempty.
+}
+
+type testEmptyVariant struct {
+	Kind string  `json:"kind"`
+	Text *string `json:"text,omitempty"`
+}
+
+type testDuration struct {
+	Timeout time.Duration `json:"timeout"`
+}
+
+type testTime struct {
+	At *time.Time `json:"at"`
+}
+
+type testTimeKey struct {
+	M map[apitime.Time]int `json:"m"`
+}
+
+// Time shares its name with apitime.Time.
+type Time struct {
+	At string `json:"at"`
+}
+
+type testDurationKey struct {
+	M map[apitime.Duration]int `json:"m"`
 }
 
 type testCustomMarshaler struct {
@@ -212,7 +243,7 @@ type testDocAuthKindSerializer struct {
 	Value string `json:"value"`
 }
 
-type ISOTimestamp string
+type Date string
 
 func TestAPI(t *testing.T) {
 	t.Parallel()
@@ -334,29 +365,17 @@ type É string
 					})
 				}
 			})
-			t.Run("accepted specifications", func(t *testing.T) {
+			t.Run("query-only value structs keep omitempty", func(t *testing.T) {
 				t.Parallel()
-				for _, tc := range []struct {
-					name   string
-					lang   Language
-					change func(*apispec.Config[string])
-				}{
-					{"omitzero omits value structs", Kotlin, func(c *apispec.Config[string]) {
-						c.Routes[0] = apispec.Route{Name: "put", Method: "POST", Path: "/", Req: reflect.TypeFor[testOmitZeroValue](), Resp: reflect.TypeFor[testSDKEvent]()}
-					}},
-					{"query-only value structs keep omitempty", Swift, func(c *apispec.Config[string]) {
+				for _, lang := range []Language{TypeScript, Kotlin, Swift} {
+					api := NewAPI(filepath.Join(t.TempDir(), "sdk"), "FixtureSDK", specVersion(func(c *apispec.Config[string]) {
 						c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testOmitValue](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
 						c.Routes[0].Query = reflect.TypeFor[testOmitEmptyQuery]()
-					}},
-				} {
-					t.Run(tc.name, func(t *testing.T) {
-						t.Parallel()
-						api := NewAPI(filepath.Join(t.TempDir(), "sdk"), "FixtureSDK", specVersion(tc.change))
-						api.Languages = []Language{tc.lang}
-						if err := api.Generate(); err != nil {
-							t.Fatal(err)
-						}
-					})
+					}))
+					api.Languages = []Language{lang}
+					if err := api.Generate(); err != nil {
+						t.Fatalf("%s: %v", lang, err)
+					}
 				}
 			})
 			t.Run("scoped operations and undeclared types", func(t *testing.T) {
@@ -742,7 +761,6 @@ func testGeneratePackage(t *testing.T) {
 		},
 		SpecialTypes: []apispec.SpecialType{
 			{Type: reflect.TypeFor[json.RawMessage](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s", JSONSchema: `{"type": "object", "description": "Free-form <metadata>."}`},
-			{Type: reflect.TypeFor[time.Time](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "RFC 3339 timestamp", TSValidate: "asString(%[1]s, %[2]q)"},
 		},
 		ClientScopes: []apispec.ClientScope{{Name: "workspace", PathPrefix: "/workspaces/{ws}", Parameter: "ws"}},
 		Routes: []apispec.Route{
@@ -992,20 +1010,31 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		}), `invalid SDK types: generated Swift type name "Foundation" conflicts with a generated declaration`},
 		{"non-ASCII alias name", TypeScript, NewVersion("v1", aliasSource, apispec.Config[string]{SDKPackagePaths: map[string]struct{}{event.PkgPath(): {}}, ExtraSeeds: []reflect.Type{reflect.TypeFor[É]()}}), `invalid SDK types: invalid generated alias name "É"`},
 		{"Swift named map key", Swift, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testNamedKeyMap]() }), `testNamedKeyMap.values: generated Swift JSON maps require string keys: map[apisdkgen.testMapKey]int maps to testMapKey`},
-		{"JSON string option", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONStringOption]() }), `loading docs: apisdkgen.testJSONStringOption.Value: json option string is not supported; use an explicit string wire field`},
-		{"embedded pointer", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONPointerEmbed]() }), `loading docs: apisdkgen.testJSONPointerEmbed.testOpenAPIBase: embedded pointer fields may be absent from JSON; embed by value or give the field a JSON name`},
+		{"JSON string option", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONStringOption]() }), `loading docs: apisdkgen.testJSONStringOption.Value: json option string is not supported; use an explicit wire field or a SpecialTypes entry`},
+		{"embedded pointer", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONPointerEmbed]() }), `loading docs: apisdkgen.testJSONPointerEmbed.ClientScope: embedded pointer fields may be absent from JSON; embed by value or give the field a JSON name`},
 		{"embedded foreign struct", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONForeignEmbed]() }), `loading docs: apisdkgen.testJSONForeignEmbed.ClientScope: embedded struct package "github.com/maruel/apisdkgen/apispec" is not an SDK package; add it to SDKPackagePaths or give the field a JSON name`},
-		{"omitempty value struct", TypeScript, specVersion(func(c *apispec.Config[string]) {
-			c.Routes[0] = apispec.Route{Name: "put", Method: "POST", Path: "/", Req: reflect.TypeFor[testOmitEmptyValue](), Resp: event}
-		}), `invalid SDK types: apisdkgen.testOmitEmptyValue.V: omitempty does not omit value structs; use omitzero or an optional pointer`},
+		{"custom marshaler without mapping", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testCustomMarshaler]() }), `loading docs: apisdkgen.testCustomMarshaler has a custom JSON or text marshaler; configure SpecialTypes`},
+		{"recursive SSE container", TypeScript, specVersion(sse(reflect.TypeFor[testSpecialCycle](), nil)), `validatetestSpecialCycle: testSpecialCycle.value: recursive SSE container apisdkgen.testRecursiveSlice is unsupported`},
+		{"slice SSE root", Kotlin, specVersion(sse(reflect.TypeFor[testRootList](), nil)), `invalid SDK types: pointer, slice, or map SSE root apisdkgen.testRootList is unsupported in Kotlin and Swift`},
+		{"byte-container SSE event", Swift, specVersion(sse(event, reflect.TypeFor[testRootBytes]())), `invalid SDK types: pointer, slice, or map SSE root apisdkgen.testRootBytes is unsupported in Kotlin and Swift`},
+		{"omitempty bool", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testOmitEmptyBool]() }), `invalid SDK types: apisdkgen.testOmitEmptyBool.Flag: encoding/json/v2 never omits bool with omitempty; use omitzero or drop the option`},
 		{"omitempty value struct in query and body", TypeScript, specVersion(func(c *apispec.Config[string]) {
 			c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testOmitValue](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
 			c.Routes[0] = apispec.Route{Name: "put", Method: "POST", Path: "/", Req: reflect.TypeFor[testOmitEmptyQuery](), Query: reflect.TypeFor[testOmitEmptyQuery](), Resp: event}
-		}), `invalid SDK types: apisdkgen.testOmitEmptyQuery.V: omitempty does not omit value structs; use omitzero or an optional pointer`},
-		{"custom marshaler without mapping", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testCustomMarshaler]() }), `loading docs: apisdkgen.testCustomMarshaler has a custom JSON or text marshaler; configure SpecialTypes`},
-		{"recursive SSE container", TypeScript, specVersion(sse(reflect.TypeFor[testSpecialCycle](), nil)), `validatetestSpecialCycle: testSpecialCycle.value: recursive SSE container apisdkgen.testRecursiveSlice is unsupported`},
-		{"nullable SSE root", Kotlin, specVersion(sse(reflect.TypeFor[testRootList](), nil)), `invalid SDK types: nullable or byte-container SSE root apisdkgen.testRootList is unsupported`},
-		{"byte-container SSE event", Swift, specVersion(sse(event, reflect.TypeFor[testRootBytes]())), `invalid SDK types: nullable or byte-container SSE root apisdkgen.testRootBytes is unsupported`},
+		}), `invalid SDK types: apisdkgen.testOmitEmptyQuery.V: encoding/json/v2 never omits apisdkgen.testOmitValue with omitempty; use omitzero or drop the option`},
+		{"omitempty struct with a required field", Kotlin, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testOmitEmptyStruct]() }), `invalid SDK types: apisdkgen.testOmitEmptyStruct.V: encoding/json/v2 never omits apisdkgen.testOpenAPIBase with omitempty; use omitzero or drop the option`},
+		{"omitempty variant that may be empty", TypeScript, specVersion(func(c *apispec.Config[string]) {
+			sse(reflect.TypeFor[testEmptyVariant](), nil)(c)
+			c.Discriminated = []string{"testEmptyVariant"}
+		}), `validatetestEmptyVariant: apisdkgen.testEmptyVariant.Text: omitempty omits the variant payload when it encodes as an empty value; use omitzero`},
+		{"duration", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDuration]() }), `loading docs: time.Duration has no SDK form; use apitime.Duration`},
+		{"time", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTime]() }), `loading docs: time.Time has no SDK form; use apitime.Time`},
+		{"time map key", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTimeKey]() }), `loading docs: map[apitime.Time]int: apitime.Time is not a map key`},
+		{"SSE validator of a special type", TypeScript, specVersion(func(c *apispec.Config[string]) {
+			c.ExtraSeeds = []reflect.Type{reflect.TypeFor[Time]()}
+			c.Routes = append(c.Routes, apispec.Route{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apitime.Time](), IsSSE: true})
+		}), `invalid SDK types: TypeScript SSE validator "validateTime" of apitime.Time conflicts with another declaration`},
+		{"duration map key", Kotlin, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDurationKey]() }), `loading docs: map[apitime.Duration]int: apitime.Duration is not a map key`},
 		{"recursive slice in Kotlin", Kotlin, discovery(reflect.TypeFor[testRecursiveSlice](), func(*apispec.Config[testGeneratedErrorCode]) {}), "invalid SDK types: Kotlin does not support recursive container alias apisdkgen.testRecursiveSlice"},
 		{"recursive map in Swift", Swift, discovery(reflect.TypeFor[testRecursiveMap](), func(*apispec.Config[testGeneratedErrorCode]) {}), "invalid SDK types: Swift does not support recursive container alias apisdkgen.testRecursiveMap"},
 		{"recursive pointer", TypeScript, discovery(reflect.TypeFor[testRecursivePointer](), func(*apispec.Config[testGeneratedErrorCode]) {}), "loading docs: recursive pointer type apisdkgen.testRecursivePointer is unsupported"},
@@ -1035,7 +1064,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"Swift custom symbol collision", Swift, custom(func(s *apispec.SpecialType) { s.SwiftSymbols = []string{"JSONValue"} }), `invalid SDK types: Swift custom symbol "JSONValue" conflicts with a generated declaration`},
 		{"custom validator collides with helper", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "asString"; s.TSValidate = "asString(%[1]s,%[2]q)" }), `invalid SDK types: TypeScript custom validator "asString" conflicts with a generated declaration`},
 		{"custom validator collides with global", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "JSON"; s.TSValidate = "JSON(%[1]s)" }), `invalid SDK types: TypeScript custom validator "JSON" conflicts with a generated declaration`},
-		{"custom scalar collides with helper", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ISOTimestamp](), TSType: "ISOTimestamp", TSSource: "export type ISOTimestamp = string"}}}), `invalid SDK types: TypeScript type name "ISOTimestamp" conflicts with a generated declaration`},
+		{"custom scalar collides with a global", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[Date](), TSType: "Date", TSSource: "export type Date = string"}}}), `invalid SDK types: TypeScript type name "Date" conflicts with a generated declaration`},
 		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ValidatorInput](), TSType: "ValidatorInput", TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
 		{"custom SSE field without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: reflect.TypeFor[testMetaEnvelope](), IsSSE: true}), `validatetestMetaEnvelope: testMetaEnvelope.meta: SSE type apisdkgen.testCustomMeta requires TSValidate`},
 		{"custom SSE event without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: event, IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "custom", Handler: "onCustom", Resp: meta}}}), `invalid SDK types: SSE type apisdkgen.testCustomMeta requires TSValidate`},
@@ -1073,6 +1102,9 @@ func testGenerateCompatibility(t *testing.T) {
 	released.Routes = append(released.Routes, apispec.Route{Name: "list", Method: "GET", Path: "/list", Resp: seed, IsArray: true})
 	added := discoveryConfig(seed)
 	added.Routes = append(slices.Clone(released.Routes), apispec.Route{Name: "stream", Method: "GET", Path: "/stream", Resp: seed, IsSSE: true})
+	const removedList = "route GET /list list: removed"
+	removed := discoveryConfig(seed)
+	removed.AcceptBreaks = apispec.AcceptedBreaks{Tag: "v0.2.0", Breaks: []string{removedList}}
 	newAPI := func(dir string, versions ...Version) API {
 		api := NewAPI(filepath.Join(dir, "sdk"), "FixtureSDK", versions...)
 		api.Languages = []Language{TypeScript}
@@ -1106,6 +1138,7 @@ func testGenerateCompatibility(t *testing.T) {
 			{"unreleased version", false, []Version{NewVersion("v1", ".", released)}},
 			{"additive change", true, []Version{NewVersion("v1", ".", added)}},
 			{"retired version", true, []Version{NewVersion("v2", ".", discoveryConfig(seed))}},
+			{"listed break", true, []Version{NewVersion("v1", ".", removed)}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1119,6 +1152,20 @@ func testGenerateCompatibility(t *testing.T) {
 				}
 			})
 		}
+		t.Run("newer baseline", func(t *testing.T) {
+			t.Parallel()
+			dir := repo(t, true)
+			api := newAPI(dir, NewVersion("v1", ".", removed))
+			if err := api.Generate(); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, dir, "add", "-A")
+			runGit(t, dir, "commit", "-q", "-m", "break")
+			runGit(t, dir, "tag", "v0.3.0")
+			if err := api.Verify(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
 	t.Run("error", func(t *testing.T) {
 		t.Parallel()
@@ -1133,7 +1180,7 @@ func testGenerateCompatibility(t *testing.T) {
 		t.Run("breaking change", func(t *testing.T) {
 			t.Parallel()
 			api := newAPI(repo(t, true), NewVersion("v1", ".", discoveryConfig(seed)))
-			const want = "breaking changes to versions released in v0.2.0; ship them as a new API version:\nv1: route GET /list list: removed"
+			const want = "breaking changes to versions released in v0.2.0; ship them as a new API version or accept them in AcceptBreaks:\nv1: " + removedList
 			if err := api.Generate(); err == nil || err.Error() != want {
 				t.Fatalf("Generate: %v", err)
 			}
@@ -1141,6 +1188,37 @@ func testGenerateCompatibility(t *testing.T) {
 				t.Fatalf("Verify: %v", err)
 			}
 		})
+		for _, tc := range []struct {
+			name   string
+			change func(*apispec.Config[testGeneratedErrorCode])
+			want   string
+		}{
+			{
+				"unlisted break",
+				func(c *apispec.Config[testGeneratedErrorCode]) { c.Routes = nil },
+				"breaking changes to versions released in v0.2.0; ship them as a new API version or accept them in AcceptBreaks:\nv1: route GET / get: removed\nv1: type testSDKEvent: removed",
+			},
+			{
+				"stale entry",
+				func(c *apispec.Config[testGeneratedErrorCode]) { c.Routes = released.Routes },
+				"accepted breaks that no longer occur against v0.2.0; remove them from AcceptBreaks:\nv1: " + removedList,
+			},
+			{
+				"older baseline",
+				func(c *apispec.Config[testGeneratedErrorCode]) { c.AcceptBreaks.Tag = "v0.1.0" },
+				"breaking changes to versions released in v0.2.0; ship them as a new API version or accept them in AcceptBreaks:\nv1: " + removedList,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				cfg := removed
+				tc.change(&cfg)
+				api := newAPI(repo(t, true), NewVersion("v1", ".", cfg))
+				if err := api.Generate(); err == nil || err.Error() != tc.want {
+					t.Fatalf("Generate: %v", err)
+				}
+			})
+		}
 		t.Run("shallow clone", func(t *testing.T) {
 			t.Parallel()
 			clone := filepath.Join(t.TempDir(), "clone")

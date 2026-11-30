@@ -17,9 +17,16 @@ api := apisdkgen.NewAPI("sdk/voicegateway", "VoiceGatewaySDK",
 err := api.Generate()
 ```
 
+The SDKs describe what a server sends and receives when it encodes and decodes
+JSON with `encoding/json/v2` and its default options; serve them with it. The
+`apispec` package documentation states the field, presence, and null rules,
+and the forms of `apitime.Time` and `apitime.Duration`, the times and
+durations.
+
 `Generate` and `Verify` reject a change that breaks a version released in the
 most recent Git tag reachable from HEAD, comparing each version's
-`API.<version>.openapi.json` with the released one. A shallow clone or a clone
+`API.<version>.openapi.json` with the released one, unless the version lists
+the break in `apispec.Config.AcceptBreaks`. A shallow clone or a clone
 without tags fails, like the default `actions/checkout`; set `fetch-depth: 0`
 on it.
 
@@ -38,7 +45,7 @@ err := schema.Generate()
 the release in the previous tag, such as a removed field or a changed field
 type. A JSON schema describes what `encoding/json/v2` reads and writes with
 its default options; read and write the files with it. `apispec.JSON` states
-the field, name, and null rules.
+its null rules.
 
 See the [Go documentation](https://pkg.go.dev/github.com/maruel/apisdkgen)
 for the generator and specification contracts.

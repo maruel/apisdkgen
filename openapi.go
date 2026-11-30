@@ -293,7 +293,7 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 		if err != nil {
 			return nil, fmt.Errorf("query %q: %w", f.name, err)
 		}
-		op.Parameters = append(op.Parameters, openAPIParameter{Name: f.name, In: "query", Description: o.d.fieldDoc[f.owner.Name()][f.field.Name], Required: f.required(), Schema: s})
+		op.Parameters = append(op.Parameters, openAPIParameter{Name: f.name, In: "query", Description: o.d.fieldDoc[f.owner.Name()][f.field.Name], Required: !f.optional, Schema: s})
 	}
 	if r.Req != nil {
 		s, err := o.d.rootSchema(r.Req, false)

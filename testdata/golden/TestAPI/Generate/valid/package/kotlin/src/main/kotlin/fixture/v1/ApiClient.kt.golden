@@ -116,8 +116,8 @@ class ApiClient(
 
     // JSON endpoints
     /** listItems returns the workspace's items. */
-    suspend fun listItems(ws: String, cursor: String, filter: String): List<testOpenAPIItem>? = request("GET", "/workspaces/$ws/items?cursor=${java.net.URLEncoder.encode(cursor, "UTF-8")}&filter=${java.net.URLEncoder.encode(filter, "UTF-8")}")
-    suspend fun putItems(ws: String, req: testOpenAPIItems?): testOpenAPIItems? = request("PUT", "/workspaces/$ws/items", json.encodeToString(req))
+    suspend fun listItems(ws: String, cursor: String, filter: String): List<testOpenAPIItem> = request("GET", "/workspaces/$ws/items?cursor=${java.net.URLEncoder.encode(cursor, "UTF-8")}&filter=${java.net.URLEncoder.encode(filter, "UTF-8")}")
+    suspend fun putItems(ws: String, req: testOpenAPIItems): testOpenAPIItems = request("PUT", "/workspaces/$ws/items", json.encodeToString(req))
     suspend fun getItem(ws: String, query: testEmbeddedQueryRequestQuery): testOpenAPIItem = request("GET", this.queryPath("/workspaces/$ws/item", query, mapOf("limit" to "limit")))
     /**
      * getRootItem returns the item

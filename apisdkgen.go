@@ -120,6 +120,10 @@ func (o *outputPaths) validateQueryFields[C ~string](cfg *apispec.Config[C], fie
 		if t.Kind() == reflect.Pointer {
 			t = t.Elem()
 		}
+		if t == apitimeType || t == apitimeDurationType {
+			// Each SDK writes the seconds as text.
+			continue
+		}
 		if m := lookupSpecial(cfg, t); m != nil {
 			if o.TypeScriptDir != "" && !slices.Contains([]string{"boolean", "number", "string"}, m.TSType) ||
 				o.KotlinDir != "" && !slices.Contains([]string{"Boolean", "Double", "Float", "Int", "Long", "String"}, m.KTType) ||
@@ -207,6 +211,7 @@ const (
 type Version struct {
 	name          string
 	kotlinPackage string
+	acceptBreaks  apispec.AcceptedBreaks
 	render        func(outputPaths, *preparedOutput) error
 }
 
@@ -217,7 +222,7 @@ type Version struct {
 // construction; Generate and Verify read that immutable specification each time.
 func NewVersion[C ~string](version, sourceDir string, config apispec.Config[C]) Version {
 	src := &versionSource[C]{name: version, sourceDir: sourceDir, config: config}
-	return Version{name: version, kotlinPackage: config.KotlinPackage, render: src.render}
+	return Version{name: version, kotlinPackage: config.KotlinPackage, acceptBreaks: config.AcceptBreaks, render: src.render}
 }
 
 // API describes a complete generated SDK package containing one or more versions.
@@ -269,8 +274,9 @@ func NewAPI(outputDir, name string, versions ...Version) API {
 // A version absent from the tag is unreleased and may change freely. A
 // released version absent from the API is not compared, so retiring it is not
 // reported. The work tree must hold the tags and must not be a shallow clone.
-// Ship a breaking change as a new version. Outside a Git work tree there is no
-// baseline and no comparison.
+// Ship a breaking change as a new version, or acknowledge it once in
+// [apispec.Config.AcceptBreaks]. Outside a Git work tree there is no baseline
+// and no comparison.
 //
 // Unchanged files and supported caches in selected language packages are preserved.
 // Preparation errors leave existing output unchanged. Publication errors may leave
@@ -433,9 +439,10 @@ type preparedPackage struct {
 }
 
 // checkCompatibility rejects breaking changes to each version whose OpenAPI
-// document the most recent tag reachable from HEAD contains. It parses the
-// prepared document rather than the emitter's value so that both sides of the
-// comparison read the same JSON semantics.
+// document the most recent tag reachable from HEAD contains, except those the
+// version accepts against that tag, and accepted breaks that no longer occur.
+// It parses the prepared document rather than the emitter's value so that both
+// sides of the comparison read the same JSON semantics.
 func (p *preparedPackage) checkCompatibility() error {
 	base, err := findBaseline(p.api.outputDir)
 	if errors.Is(err, errNoWorkTree) {
@@ -444,28 +451,45 @@ func (p *preparedPackage) checkCompatibility() error {
 	if err != nil {
 		return err
 	}
-	var breaks []string
+	var breaks, stale []string
 	for _, version := range p.versions {
+		var found []string
 		path := p.api.openAPIFile(version.name)
 		old, err := base.surface(path, parseSurface)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
 			return fmt.Errorf("version %s: %w", version.name, err)
+		default:
+			cur, err := parseSurface([]byte(p.out.files[path]))
+			if err != nil {
+				return fmt.Errorf("version %s: %w", version.name, err)
+			}
+			found = old.breaks(cur)
 		}
-		cur, err := parseSurface([]byte(p.out.files[path]))
-		if err != nil {
-			return fmt.Errorf("version %s: %w", version.name, err)
+		var accepted []string
+		if version.acceptBreaks.Tag == base.tag {
+			accepted = version.acceptBreaks.Breaks
 		}
-		for _, b := range old.breaks(cur) {
-			breaks = append(breaks, version.name+": "+b)
+		for _, b := range found {
+			if !slices.Contains(accepted, b) {
+				breaks = append(breaks, version.name+": "+b)
+			}
+		}
+		for _, b := range accepted {
+			if !slices.Contains(found, b) {
+				stale = append(stale, version.name+": "+b)
+			}
 		}
 	}
+	var errs []error
 	if len(breaks) != 0 {
-		return fmt.Errorf("breaking changes to versions released in %s; ship them as a new API version:\n%s", base.tag, strings.Join(breaks, "\n"))
+		errs = append(errs, fmt.Errorf("breaking changes to versions released in %s; ship them as a new API version or accept them in AcceptBreaks:\n%s", base.tag, strings.Join(breaks, "\n")))
 	}
-	return nil
+	if len(stale) != 0 {
+		errs = append(errs, fmt.Errorf("accepted breaks that no longer occur against %s; remove them from AcceptBreaks:\n%s", base.tag, strings.Join(stale, "\n")))
+	}
+	return errors.Join(errs...)
 }
 
 // generateManifests writes the package manifest of each selected language.
@@ -761,15 +785,20 @@ func (v *versionSource[C]) render(output outputPaths, sink *preparedOutput) erro
 	if err := v.config.Validate(); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
-	if err := output.validate(&v.config); err != nil {
+	cfg := v.config
+	cfg.SpecialTypes = slices.Concat(cfg.SpecialTypes, apitimeTypes)
+	if err := output.validate(&cfg); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
-	types, err := walkSDKTypes(&v.config, sdkSeedTypes(&v.config))
+	types, err := walkSDKTypes(&cfg, sdkSeedTypes(&cfg))
 	if err != nil {
 		return fmt.Errorf("loading docs: %w", err)
 	}
-	docs, err := loadDocsInDir(v.sourceDir, &v.config, types)
+	docs, err := loadDocsInDir(v.sourceDir, &cfg, types)
 	if err != nil {
+		return fmt.Errorf("loading docs: %w", err)
+	}
+	if docs.queryOnly, err = queryOnlyTypes(&cfg, types); err != nil {
 		return fmt.Errorf("loading docs: %w", err)
 	}
 
@@ -777,7 +806,7 @@ func (v *versionSource[C]) render(output outputPaths, sink *preparedOutput) erro
 		return fmt.Errorf("invalid SDK types: %w", err)
 	}
 
-	for _, special := range v.config.SpecialTypes {
+	for _, special := range cfg.SpecialTypes {
 		name := special.Type.Name()
 		if output.TypeScriptDir != "" && special.TSSource != "" {
 			if err := sink.write(filepath.Join(output.TypeScriptDir, "custom."+name+".gen.ts"), "// Code generated by gen-api-sdk. DO NOT EDIT.\n"+strings.TrimRight(special.TSSource, "\r\n")+"\n"); err != nil {
@@ -785,7 +814,7 @@ func (v *versionSource[C]) render(output outputPaths, sink *preparedOutput) erro
 			}
 		}
 		if output.KotlinDir != "" && special.KotlinSource != "" {
-			if err := sink.write(filepath.Join(output.KotlinDir, "Custom"+name+".kt"), "// Code generated by gen-api-sdk. DO NOT EDIT.\npackage "+v.config.KotlinPackage+"\n\n"+strings.TrimRight(special.KotlinSource, "\r\n")+"\n"); err != nil {
+			if err := sink.write(filepath.Join(output.KotlinDir, "Custom"+name+".kt"), "// Code generated by gen-api-sdk. DO NOT EDIT.\npackage "+cfg.KotlinPackage+"\n\n"+strings.TrimRight(special.KotlinSource, "\r\n")+"\n"); err != nil {
 				return err
 			}
 		}

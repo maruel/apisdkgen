@@ -256,8 +256,20 @@ public final class ApiClient {
     private let baseURL: String
     private let tokenProvider: (() -> String?)?
     private let urlSession: URLSession
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
+    // A Date outside a struct, such as a root, is Go apitime.Time seconds.
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .custom { date, encoder in
+            var c = encoder.singleValueContainer()
+            try c.encode(date.apiSeconds)
+        }
+        return e
+    }()
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .custom { decoder in Date(apiSeconds: try decoder.singleValueContainer().decode(Double.self)) }
+        return d
+    }()
     private let maxSSEEventBytes: Int?
 
     // maxSSEEventBytes optionally bounds named SSE lines and accumulated UTF-8 data; nil accepts any event size.

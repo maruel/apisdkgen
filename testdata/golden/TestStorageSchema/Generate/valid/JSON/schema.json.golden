@@ -97,17 +97,6 @@
             }
           ]
         },
-        "created": {
-          "anyOf": [
-            {
-              "type": "string",
-              "format": "date-time"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "extra": {},
         "hash": {
           "type": [
@@ -205,6 +194,13 @@
           "format": "float"
         },
         "raw": {},
+        "seen": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Seconds since the Unix epoch, with millisecond precision."
+        },
         "small": {
           "type": [
             "integer",
@@ -212,6 +208,13 @@
           ],
           "minimum": -128,
           "maximum": 127
+        },
+        "spent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Seconds, with millisecond precision."
         },
         "state": {
           "anyOf": [
