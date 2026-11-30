@@ -19,12 +19,13 @@ func TestTime(t *testing.T) {
 			in   int64
 			want string
 		}{
-			{0, "0.000"},
+			{0, "0"},
 			{1, "0.001"},
 			{-1, "-0.001"},
-			{-500, "-0.500"},
-			{-1500, "-1.500"},
-			{1700000000120, "1700000000.120"},
+			{-500, "-0.5"},
+			{-1500, "-1.5"},
+			{-2000, "-2"},
+			{1700000000120, "1700000000.12"},
 			{math.MaxInt64, "9223372036854775.807"},
 			{math.MinInt64, "-9223372036854775.808"},
 		} {
@@ -172,8 +173,8 @@ func TestNow(t *testing.T) {
 
 func TestDuration(t *testing.T) {
 	t.Run("MarshalJSONTo", func(t *testing.T) {
-		if got := mustJSON(t, Milliseconds(-1500)); got != "-1.500" {
-			t.Errorf("Marshal = %s, want -1.500", got)
+		if got := mustJSON(t, Milliseconds(-1500)); got != "-1.5" {
+			t.Errorf("Marshal = %s, want -1.5", got)
 		}
 	})
 	t.Run("UnmarshalJSONFrom", func(t *testing.T) {
@@ -197,8 +198,8 @@ func TestDuration(t *testing.T) {
 			if err := d.UnmarshalText([]byte("-1.5")); err != nil || d.Milliseconds() != -1500 {
 				t.Errorf("UnmarshalText = %d, %v; want -1500", d.Milliseconds(), err)
 			}
-			if b, err := d.MarshalText(); err != nil || string(b) != "-1.500" {
-				t.Errorf("MarshalText = %s, %v; want -1.500", b, err)
+			if b, err := d.MarshalText(); err != nil || string(b) != "-1.5" {
+				t.Errorf("MarshalText = %s, %v; want -1.5", b, err)
 			}
 		})
 		t.Run("error", func(t *testing.T) {
@@ -236,7 +237,7 @@ func TestTOML(t *testing.T) {
 		if err := toml.NewEncoder(&b).EnableMarshalerInterface().Encode(in); err != nil {
 			t.Fatal(err)
 		}
-		if want := "at = 1700000000.123\ntook = -1.500\n"; b.String() != want {
+		if want := "at = 1700000000.123\ntook = -1.5\n"; b.String() != want {
 			t.Errorf("Encode = %q, want %q", b.String(), want)
 		}
 		var out tomlRow

@@ -20,8 +20,8 @@
 // # Times and durations
 //
 // [apitime.Time] and [apitime.Duration] are built in. They count
-// milliseconds: Go writes a JSON number of seconds with exactly three
-// decimals, such as 1700000000.123, a query parameter holds the same number as
+// milliseconds: Go writes the shortest JSON number of seconds that holds them,
+// such as 1700000000.123 or 1.5, a query parameter holds the same number as
 // text, and TOML holds a number of seconds as described by [TOML]. A reader
 // rounds any number of seconds half away from zero to the millisecond, and so
 // does the Kotlin SDK when it writes. TypeScript maps them to Date and a

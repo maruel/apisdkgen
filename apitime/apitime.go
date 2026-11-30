@@ -1,9 +1,9 @@
 // Package apitime holds the times and durations of API and storage contracts.
 //
 // [Time] and [Duration] count milliseconds; that precision is their contract
-// in every encoding. Their JSON form is a number of seconds with exactly three
-// decimals, such as 1700000000.123 or -0.500, so a rewritten value keeps its
-// width. Reading accepts any JSON number of seconds, rounds it to the nearest
+// in every encoding. Their JSON form is the shortest decimal number of
+// seconds that holds every millisecond, such as 1700000000.123, 1.5, or 0.
+// Reading accepts any JSON number of seconds, rounds it to the nearest
 // millisecond, half away from zero, and reads null as zero. A number outside
 // the int64 range of milliseconds, or another JSON value, is an error. The
 // text form, used by query parameters, has the same digits.
@@ -18,6 +18,7 @@
 package apitime
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -149,7 +150,7 @@ func (d Duration) MarshalTOML() ([]byte, error) {
 	return secondsText(d.ms), nil
 }
 
-// secondsText returns ms as seconds with exactly three decimals.
+// secondsText returns ms as the shortest decimal number of seconds.
 func secondsText(ms int64) []byte {
 	var b []byte
 	sec, frac := ms/1000, ms%1000
@@ -160,7 +161,11 @@ func secondsText(ms int64) []byte {
 		}
 	}
 	b = strconv.AppendInt(b, sec, 10)
-	return append(b, '.', byte('0'+frac/100), byte('0'+frac/10%10), byte('0'+frac%10))
+	if frac == 0 {
+		return b
+	}
+	b = append(b, '.', byte('0'+frac/100), byte('0'+frac/10%10), byte('0'+frac%10))
+	return bytes.TrimRight(b, "0")
 }
 
 // readMillis reads a JSON number of seconds into ms as milliseconds, and null

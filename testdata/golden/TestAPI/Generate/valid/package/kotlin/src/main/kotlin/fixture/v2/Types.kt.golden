@@ -81,9 +81,9 @@ object DurationSerializer : KSerializer<Duration> {
     override fun deserialize(decoder: Decoder): Duration = decodeMillis(decoder).milliseconds
 }
 
-/** Writes ms as seconds with exactly three decimals, as Go apitime does. */
+/** Writes ms as the shortest decimal number of seconds, as Go apitime does. */
 private fun encodeMillis(encoder: Encoder, ms: Long) {
-    if (encoder is JsonEncoder) encoder.encodeJsonElement(JsonUnquotedLiteral(java.math.BigDecimal.valueOf(ms, 3).toPlainString()))
+    if (encoder is JsonEncoder) encoder.encodeJsonElement(JsonUnquotedLiteral(java.math.BigDecimal.valueOf(ms, 3).stripTrailingZeros().toPlainString()))
     else encoder.encodeDouble(ms / 1000.0)
 }
 
