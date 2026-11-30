@@ -120,6 +120,13 @@ func (s *StorageSchema) prepare() (string, error) {
 
 // render emits the definitions with the SDK's Go type mapping. The package of
 // every walked type counts as an SDK package, so each gets a definition.
+//
+// TODO: a JSON root's definition rejects a top-level null, but
+// encoding/json/v2 reads null into a root as its zero value, so the schema
+// states less than the reader accepts. No consumer writes a null root.
+// Decide whether the document should describe roots as nullable, for example
+// with a root schema per Types entry, and how the release comparison treats
+// that change.
 func (s *StorageSchema) render() (string, error) {
 	types, specials, err := s.walkTypes()
 	if err != nil {

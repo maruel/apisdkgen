@@ -1670,6 +1670,15 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 }
 
 // generateTS generates the TypeScript API client as a createApiClient factory.
+//
+// TODO: api.gen.ts may import a type that types.gen.ts lacks. With routes and
+// no ErrorModel, clientErrorModel defaults TypeName to "ErrorResponse", and
+// the import below names it whether or not a Go type of that name is seeded;
+// sdkTypeValidator.validate adds it to its import set the same way. This is a
+// hypothesis from reading the code, not observed output. Confirm by generating
+// a version with routes, no ErrorModel, and no ErrorResponse type, then
+// compiling its TypeScript. If confirmed, reject that configuration in
+// sdkTypeValidator.validate, or seed the error model type.
 func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 	errorModel := clientErrorModel(d.cfg)
 	hasRequest := len(d.cfg.Routes) > 0
@@ -3260,6 +3269,12 @@ type jsonFieldChoice struct {
 
 // jsonFields applies encoding/json's embedded-field name precedence. Embedded
 // pointers are rejected because their promoted fields may all be absent.
+//
+// TODO: SDK DTOs still follow encoding/json v1 field selection here, while
+// storage schemas follow v2 through jsonV2Fields in storage.go. For example,
+// jsonFields ignores v2's embed option, which flattens a named field. Decide whether SDK DTOs move to v2 rules, then merge the two
+// selections; generated SDK output and API compatibility must not change for
+// existing consumers unless they move too.
 func jsonFields[C ~string](cfg *apispec.Config[C], t reflect.Type) ([]jsonField, error) {
 	var candidates []jsonFieldCandidate
 	seen := map[reflect.Type]struct{}{t: {}}
