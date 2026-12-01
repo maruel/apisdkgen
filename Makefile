@@ -10,7 +10,7 @@ help:
 	@printf '  %-14s - %s\n' 'make fix' 'Format source and refresh the file index'
 	@printf '  %-14s - %s\n' 'make git-hooks' 'Install Git hooks'
 
-# The custom binary embeds two module plugins. Cache it by build inputs rather
+# The custom binary embeds three module plugins. Cache it by build inputs rather
 # than mtime: golangci-lint builds it in a fresh temporary module each time.
 custom-gcl:
 	@set -eu; \

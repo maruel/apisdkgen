@@ -1215,7 +1215,7 @@ func testTypedQueryClients(t *testing.T) {
 				t.Fatal(err)
 			}
 			var idsMu sync.Mutex
-			ids := map[string]bool{}
+			ids := map[string]struct{}{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// Each call carries a new X-Request-ID, and a write also a new quoted Idempotency-Key.
 				// The caller of /failed overrides the X-Request-ID with one that the server replaces.
@@ -1231,10 +1231,12 @@ func testTypedQueryClients(t *testing.T) {
 					if write {
 						wantKey = requestKeyRE
 					}
-					if !requestIDRE.MatchString(id) || ids[id] || !wantKey.MatchString(key) || (write && ids[key]) {
+					_, seenID := ids[id]
+					_, seenKey := ids[key]
+					if !requestIDRE.MatchString(id) || seenID || !wantKey.MatchString(key) || (write && seenKey) {
 						t.Errorf("%s %s: X-Request-ID %q, Idempotency-Key %q; want new 22-character base64url IDs, the key quoted and on writes only", r.Method, r.URL.Path, id, key)
 					}
-					ids[id], ids[key] = true, true
+					ids[id], ids[key] = struct{}{}, struct{}{}
 					idsMu.Unlock()
 				}
 				if r.URL.Path == "/failed" {
