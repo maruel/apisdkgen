@@ -302,6 +302,13 @@ func NewAPI(outputDir, name string, versions ...Version) API {
 //   - a response schema: becoming nullable; a property that becomes optional or
 //     may be null.
 //
+// An operation's response or event payload, a response schema, a property of a
+// response schema, or an array item or map value within any of them, that was
+// unconstrained may change to any schema, null included: clients accepted any
+// value there. An unconstrained schema admits every value: {}, true, a schema
+// that holds only annotations, as the any type and a SpecialTypes entry
+// without JSONSchema render, or an anyOf that contains one of them.
+//
 // A component schema reached through $ref only from request bodies and
 // parameters is a request schema; only from responses, including SSE events
 // and errors, a response schema; otherwise, including schemas reached from

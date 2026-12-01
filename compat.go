@@ -140,7 +140,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 				out = append(out, fmt.Sprintf("%s: required %s parameter %q added", name, np.in, np.name))
 			}
 		}
-		out = o.response.appendChange(out, name+": response", &n.response)
+		out = o.response.appendResponseChange(out, name+": response", &n.response)
 		if o.sse != n.sse {
 			out = append(out, fmt.Sprintf("%s: SSE changed from %q to %q", name, strconv.FormatBool(o.sse), strconv.FormatBool(n.sse)))
 		}
@@ -151,7 +151,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 				out = append(out, fmt.Sprintf("%s: event %q removed", name, ev))
 				continue
 			}
-			out = oe.appendChange(out, fmt.Sprintf("%s: event %q type", name, ev), &ne)
+			out = oe.appendResponseChange(out, fmt.Sprintf("%s: event %q type", name, ev), &ne)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.types)) {
@@ -161,11 +161,19 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			out = append(out, key+": removed")
 			continue
 		}
+		if o.direction == directionResponse && o.definition.unconstrained() {
+			// Clients accepted any value, null included.
+			continue
+		}
 		if o.kind != n.kind {
 			out = append(out, fmt.Sprintf("%s: kind changed from %q to %q", key, o.kind, n.kind))
 			continue
 		}
-		out = o.definition.appendChange(out, key+": type", &n.definition)
+		if o.direction == directionResponse {
+			out = o.definition.appendResponseChange(out, key+": type", &n.definition)
+		} else {
+			out = o.definition.appendChange(out, key+": type", &n.definition)
+		}
 		for _, v := range o.values {
 			if !slices.Contains(n.values, v) {
 				out = append(out, fmt.Sprintf("%s: value %s removed", key, v))
@@ -260,6 +268,7 @@ func newTypeShape(raw any) *typeShape {
 func (t *typeShape) directedBreaks(key string, cur *typeShape) []string {
 	clientWrites := t.direction != directionResponse
 	clientReads := t.direction != directionRequest
+	responseOnly := clientReads && !clientWrites
 	var out []string
 	switch {
 	case clientWrites && t.nullable && !cur.nullable:
@@ -275,7 +284,9 @@ func (t *typeShape) directedBreaks(key string, cur *typeShape) []string {
 			continue
 		}
 		switch {
-		case o.schema.canonical != n.schema.canonical:
+		case responseOnly && o.schema.unconstrained():
+			// Clients accepted any value, null included.
+		case o.schema.canonical != n.schema.canonical && (!responseOnly || !o.schema.subsumes(&n.schema)):
 			out = append(out, fmt.Sprintf("%s type changed from %s to %s", what, quoteLabel(o.label()), quoteLabel(n.label())))
 		case clientWrites && o.nullable && !n.nullable:
 			out = append(out, what+" no longer accepts null")
@@ -334,6 +345,44 @@ func (s *schemaShape) appendChange(out []string, what string, cur *schemaShape) 
 		return out
 	}
 	return append(out, fmt.Sprintf("%s changed from %s to %s", what, quoteLabel(s.label), quoteLabel(cur.label)))
+}
+
+// appendResponseChange is appendChange for a schema that only clients read: a
+// change that s subsumes keeps them working.
+func (s *schemaShape) appendResponseChange(out []string, what string, cur *schemaShape) []string {
+	if s.subsumes(cur) {
+		return out
+	}
+	return s.appendChange(out, what, cur)
+}
+
+// subsumes reports whether s admits every value of cur, as far as its
+// unconstrained subschemas show: s is unconstrained, or s and cur differ only
+// in array items or map values that s subsumes.
+func (s *schemaShape) subsumes(cur *schemaShape) bool {
+	if s.canonical == cur.canonical {
+		return true
+	}
+	if s.canonical == "" || cur.canonical == "" {
+		return false
+	}
+	return subsumes(s.decode(), cur.decode())
+}
+
+// unconstrained reports whether s admits every value: the empty schema, as a
+// description-only schema normalizes, the true schema, or an anyOf with one of
+// them.
+func (s *schemaShape) unconstrained() bool {
+	return s.canonical != "" && unconstrained(s.decode())
+}
+
+func (s *schemaShape) decode() any {
+	var v any
+	if err := json.Unmarshal([]byte(s.canonical), &v); err != nil {
+		// Canonical forms are encoded JSON.
+		panic(err)
+	}
+	return v
 }
 
 // quoteLabel quotes a schema label unless it is JSON, which stays readable.
@@ -468,6 +517,52 @@ func normalizeKeyword(k string, v any) any {
 	default:
 		return v
 	}
+}
+
+// subsumes reports whether the canonical schema o admits every value of the
+// canonical schema n; see [schemaShape.subsumes].
+func subsumes(o, n any) bool {
+	if unconstrained(o) || canonicalJSON(o) == canonicalJSON(n) {
+		return true
+	}
+	om, ok := o.(map[string]any)
+	nm, ok2 := n.(map[string]any)
+	if !ok || !ok2 || len(om) != len(nm) {
+		return false
+	}
+	for k, ov := range om {
+		nv, ok := nm[k]
+		if !ok {
+			return false
+		}
+		switch k {
+		case "additionalProperties", "items":
+			if !subsumes(ov, nv) {
+				return false
+			}
+		default:
+			if canonicalJSON(ov) != canonicalJSON(nv) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// unconstrained reports whether the canonical schema v admits every value.
+func unconstrained(v any) bool {
+	if v == true {
+		return true
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	if len(m) == 0 {
+		return true
+	}
+	list, ok := m["anyOf"].([]any)
+	return ok && len(m) == 1 && slices.ContainsFunc(list, unconstrained)
 }
 
 // canonicalSchema returns the canonical form of s including null.

@@ -253,6 +253,14 @@ func TestAPISurface(t *testing.T) {
 	}
 	strList := obj{"type": "array", "items": str}
 	nullList := obj{"type": []any{"array", "null"}, "items": str}
+	// opaque is unconstrained, as an unmapped SpecialTypes entry renders.
+	opaque := obj{"description": "ISOTimestamp"}
+	num := obj{"type": "number"}
+	index := obj{"type": "integer", "minimum": 0, "maximum": 4294967295}
+	numList := obj{"type": "array", "items": num}
+	anyList := obj{"type": "array", "items": obj{}}
+	anyMap := obj{"type": "object", "additionalProperties": obj{"description": "JSONValue"}}
+	at := func(s any) testFields { return testFields{"at": field(s, true)} }
 	t.Run("breaks", func(t *testing.T) {
 		t.Parallel()
 		t.Run("valid", func(t *testing.T) {
@@ -281,6 +289,16 @@ func TestAPISurface(t *testing.T) {
 				{"parameter type field becomes optional", param(noteRequired), param(note)},
 				{"request container accepts null", rooted(directionRequest, strList), rooted(directionRequest, nullList)},
 				{"enum excludes the null of its type", rooted(directionResponse, obj{"type": "string", "enum": []any{"a"}}), rooted(directionResponse, obj{"type": []any{"string", "null"}, "enum": []any{"a"}})},
+				{"unconstrained response field narrows", typed(directionResponse, at(obj{"allOf": []any{opaque}, "description": "When."})), typed(directionResponse, at(num))},
+				{"unconstrained response field becomes a nullable integer", typed(directionResponse, at(obj{})), typed(directionResponse, at(obj{"anyOf": []any{index, obj{"type": "null"}}}))},
+				{"unconstrained response field becomes a map", typed(directionResponse, at(opaque)), typed(directionResponse, at(anyMap))},
+				{"unconstrained response item narrows", typed(directionResponse, at(anyList)), typed(directionResponse, at(numList))},
+				{"unconstrained response map value narrows", typed(directionResponse, at(anyMap)), typed(directionResponse, at(obj{"type": "object", "additionalProperties": num}))},
+				{"unconstrained response definition becomes an object", rooted(directionResponse, opaque), rooted(directionResponse, object(id))},
+				{"response definition item narrows", rooted(directionResponse, anyList), rooted(directionResponse, numList)},
+				{"nullable unconstrained response item narrows", typed(directionResponse, at(obj{"type": "array", "items": obj{"anyOf": []any{obj{}, obj{"type": "null"}}}})), typed(directionResponse, at(numList))},
+				{"unconstrained route response narrows", document(obj{"/": obj{"get": operation("get", nil, true)}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, num)}}, obj{})},
+				{"unconstrained event payload narrows", events(obj{}), events(ref("Done"))},
 				{"null spelling and wrappers", typed(directionBoth, testFields{"id": field(obj{"anyOf": []any{obj{"type": "null"}, ref("Other")}}, true)}),
 					typed(directionBoth, testFields{"id": field(obj{"allOf": []any{obj{"anyOf": []any{ref("Other"), obj{"type": "null", "description": "None."}}}}, "description": "ID."}, true)})},
 			} {
@@ -360,6 +378,27 @@ func TestAPISurface(t *testing.T) {
 				}},
 				{"field constraint changed", typed(directionResponse, testFields{"id": field(obj{"type": "string", "maxLength": 5}, true)}), typed(directionResponse, id), []string{
 					`type T: field "id" type changed from {"maxLength":5,"type":"string"} to "string"`,
+				}},
+				{"unconstrained request field narrows", typed(directionRequest, at(opaque)), typed(directionRequest, at(num)), []string{
+					`type T: field "at" type changed from "any" to "number"`,
+				}},
+				{"unconstrained shared field narrows", typed(directionBoth, at(obj{})), typed(directionBoth, at(index)), []string{
+					`type T: field "at" type changed from "any" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
+				}},
+				{"unconstrained request definition becomes an object", rooted(directionRequest, opaque), rooted(directionRequest, object(id)), []string{
+					`type R: kind changed from "other" to "object"`,
+				}},
+				{"constrained response field narrows", typed(directionResponse, at(obj{"type": "integer"})), typed(directionResponse, at(index)), []string{
+					`type T: field "at" type changed from "integer" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
+				}},
+				{"response item widens", typed(directionResponse, at(numList)), typed(directionResponse, at(anyList)), []string{
+					`type T: field "at" type changed from "number[]" to "any[]"`,
+				}},
+				{"narrowed response item may be null", typed(directionResponse, testFields{"at": field(anyList, true)}), typed(directionResponse, testFields{"at": field(obj{"type": []any{"array", "null"}, "items": num}, true)}), []string{
+					`type T: field "at" may be null`,
+				}},
+				{"constrained route response narrows", document(obj{"/": obj{"get": operation("get", nil, obj{"type": "integer"})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, index)}}, obj{}), []string{
+					`route GET / get: response changed from "integer" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
 				}},
 				{"error model field becomes optional", errorModel(testFields{"code": field(str, true)}), errorModel(testFields{"code": field(str, false)}), []string{
 					`type Error: field "code" became optional`,

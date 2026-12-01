@@ -36,6 +36,13 @@
   generation rejects another generated type named `ErrorResponse` or `ErrorDetails`. Client code
   that names a former body type of another name, such as `ErrorBody`, uses `ErrorDetails`. Set
   `ErrorModel.TypeName` to keep your own model.
+- The compatibility check accepts a response-only schema, property, array item, or map value
+  that changes from unconstrained (`{}`, or a description-only schema such as an `any` field or a
+  `SpecialTypes` entry without `JSONSchema`) to any schema. Clients accepted any value there. For
+  example, a time field of a response-only type that changes from `"any"` to `"number"` no longer
+  breaks. The same change in a request type, a type used in both directions, or an unreferenced
+  type still breaks. Delete the `AcceptBreaks` entries for these changes: the check fails on an
+  entry that no longer occurs.
 - `validate.gen.ts` declares only the helpers its SSE validators use, so it compiles under
   `noUnusedLocals`.
 - `apispec.Config.AcceptBreaks` lets an API version take an intentional break: name the baseline
