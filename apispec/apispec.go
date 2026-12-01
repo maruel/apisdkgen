@@ -15,7 +15,10 @@
 // sharing a name, an embedded map or jsontext.Value, which holds unknown
 // members, and the string and format options are unsupported. A type with a
 // JSON or text codec needs a [SpecialType] entry; storage describes time.Time
-// and json.RawMessage without one.
+// and json.RawMessage without one. SDKs map any and json.RawMessage, the same
+// type as jsontext.Value, to any JSON value: unknown in TypeScript, JsonElement
+// in Kotlin, and JSONValue in Swift; an entry for them replaces that mapping.
+// Every integer and floating-point kind is a JSON number.
 //
 // # Times and durations
 //

@@ -88,7 +88,7 @@ func (s *StorageSchema) Verify() error {
 // prepare renders the schema and rejects breaking changes to its release.
 func (s *StorageSchema) prepare() (string, error) {
 	if err := s.spec.Validate(); err != nil {
-		return "", fmt.Errorf("invalid storage specification: %w", err)
+		return "", fmt.Errorf("storage schema %s: invalid storage specification: %w", s.path, err)
 	}
 	content, times, err := s.render()
 	if err != nil {
@@ -196,15 +196,11 @@ var jsonBuiltins = []apispec.SpecialType{
 // struct need one.
 func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []timeUse, error) {
 	spec := &s.spec
-	specials := slices.Clone(spec.SpecialTypes)
+	specials := spec.SpecialTypes
 	if spec.Format == apispec.JSON {
-		for _, b := range jsonBuiltins {
-			if !hasSpecial(specials, b.Type) {
-				specials = append(specials, b)
-			}
-		}
+		specials = withDefaults(specials, jsonBuiltins)
 	}
-	specials = append(specials, apitimeTypes...)
+	specials = slices.Concat(specials, apitimeTypes)
 	seen := map[reflect.Type]struct{}{}
 	names := map[string]reflect.Type{}
 	var order []reflect.Type

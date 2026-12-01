@@ -71,6 +71,20 @@ type testGeneratedErrorResponse struct {
 	Error testGeneratedErrorDetails `json:"error"`
 }
 
+// ErrorResponse has the shape that the default ErrorModel reads.
+type ErrorResponse struct {
+	Error   testErrorBody  `json:"error"`
+	Details map[string]any `json:"details,omitzero"`
+}
+
+type testErrorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// testErrorSeeds seeds the default error model of fixtures with routes.
+func testErrorSeeds() []reflect.Type { return []reflect.Type{reflect.TypeFor[ErrorResponse]()} }
+
 type testNamedBytes []byte
 
 type testAlwaysNonzeroList []int
@@ -111,6 +125,20 @@ type testJSONWire struct {
 	Encoder     string                `json:"encoder"`
 	CodingKeys  string                `json:"CodingKeys"`
 	Tree        testRecursiveTree     `json:"tree"`
+	Numbers     testJSONNumbers       `json:"numbers"`
+	Any         any                   `json:"any"`
+	Meta        map[string]any        `json:"meta"`
+}
+
+// testJSONNumbers holds the numeric kinds without a dedicated wire form.
+type testJSONNumbers struct {
+	I8  int8    `json:"i8"`
+	I16 int16   `json:"i16"`
+	U   uint    `json:"u"`
+	U8  uint8   `json:"u8"`
+	U16 uint16  `json:"u16"`
+	U32 uint32  `json:"u32"`
+	F32 float32 `json:"f32"`
 }
 
 type testDiscriminator struct {
@@ -344,7 +372,7 @@ func testGeneratedClients(t *testing.T) {
 		t.Parallel()
 		discriminator := reflect.TypeFor[testDiscriminator]()
 		envelope := reflect.TypeFor[testEnvelope]()
-		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{discriminator.PkgPath(): {}}, Discriminated: []string{discriminator.Name(), envelope.Name()}, Routes: []apispec.Route{
+		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{discriminator.PkgPath(): {}}, ExtraSeeds: testErrorSeeds(), Discriminated: []string{discriminator.Name(), envelope.Name()}, Routes: []apispec.Route{
 			{Name: "events", Path: "/events", Resp: discriminator, IsSSE: true},
 			{Name: "envelopes", Path: "/envelopes", Resp: envelope, IsSSE: true},
 		}}
@@ -436,7 +464,6 @@ if ((unknown.kind as string) !== "future" || unknown.label !== "retained") throw
 func testJSONWireClients(t *testing.T) {
 	t.Parallel()
 	typ := reflect.TypeFor[testJSONWire]()
-	raw := apispec.SpecialType{Type: reflect.TypeFor[json.RawMessage](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}
 	var nilMap map[string]int
 	zero := 0
 	// payload holds nil and zero values; full holds the values that the
@@ -446,7 +473,7 @@ func testJSONWireClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := "o"
-	full, err := jsonv2.Marshal(testJSONWire{Omitted: &text, Container: &map[string]int{"x": 2}, ZeroList: testAlwaysNonzeroList{1}, RawOptional: json.RawMessage("1"), RawZero: json.RawMessage(`{"a":1}`), Emptyable: testJSONEmptyable{Note: "n"}})
+	full, err := jsonv2.Marshal(testJSONWire{Omitted: &text, Container: &map[string]int{"x": 2}, ZeroList: testAlwaysNonzeroList{1}, RawOptional: json.RawMessage("1"), RawZero: json.RawMessage(`{"a":1}`), Emptyable: testJSONEmptyable{Note: "n"}, Numbers: testJSONNumbers{I8: -8, I16: -16, U: 7, U8: 255, U16: 65535, U32: 4294967295, F32: 1.5}, Any: "x", Meta: map[string]any{"k": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +493,7 @@ func testJSONWireClients(t *testing.T) {
 	}
 	t.Run("TypeScript", func(t *testing.T) {
 		t.Parallel()
-		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{raw, {Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
+		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, ExtraSeeds: testErrorSeeds(), SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
 		root := generate(t, TypeScript, cfg)
 		proto := "special"
 		keysPayload, err := jsonv2.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
@@ -480,7 +507,7 @@ const data: testJSONWire = JSON.parse(%q) as testJSONWire;
 const parsed = validatetestJSONWire(data);
 const full = validatetestJSONWire(JSON.parse(%q));
 if (parsed.required !== null || parsed.list.length !== 0 || parsed.bytes !== "AAH/" || parsed.namedBytes !== "" || parsed.hash !== "AAH/" || parsed.raw !== null || parsed.lookup.nil !== null || "container" in parsed || parsed.pointerZero !== 0 || parsed.zeroList?.length !== 0 || "rawOptional" in parsed || parsed.rawZero !== null || "emptyable" in parsed || parsed.c !== "c" || parsed.tree.children?.[0]?.children?.length !== 1 || "omitted" in parsed) throw new Error("zero values changed");
-if (full.omitted !== "o" || full.container?.x !== 2 || full.zeroList?.[0] !== 1 || full.rawOptional !== 1 || (full.rawZero as {a: number}).a !== 1 || full.emptyable?.note !== "n") throw new Error("values changed");
+if (full.omitted !== "o" || full.container?.x !== 2 || full.zeroList?.[0] !== 1 || full.rawOptional !== 1 || (full.rawZero as {a: number}).a !== 1 || full.emptyable?.note !== "n" || full.numbers.i8 !== -8 || full.numbers.u32 !== 4294967295 || full.numbers.f32 !== 1.5 || full.any !== "x" || full.meta.k !== 1 || parsed.any !== null || Object.keys(parsed.meta).length !== 0) throw new Error("values changed");
 for (const key of ["omitted", "list", "container", "emptyable"]) if (!rejects(() => validatetestJSONWire({...data, [key]: null}))) throw new Error(key + ": null accepted");
 for (const key of ["raw", "required", "list"]) {
   const copy: Record<string, unknown> = {...data};
@@ -496,7 +523,7 @@ const missing: testJSONWire = withoutRequired;
 void missing;
 `, payload, full, keysPayload))
 	})
-	native := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, KotlinPackage: "wirecheck", SpecialTypes: []apispec.SpecialType{raw}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}}}
+	native := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, KotlinPackage: "wirecheck", ExtraSeeds: testErrorSeeds(), Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}}}
 	t.Run("Kotlin", func(t *testing.T) {
 		t.Parallel()
 		root := generate(t, Kotlin, native)
@@ -506,6 +533,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 fun main(args: Array<String>) {
@@ -514,7 +542,7 @@ fun main(args: Array<String>) {
  val decoded = json.decodeFromString<testJSONWire>(payload)
  val full = json.decodeFromString<testJSONWire>(java.io.File(args[1]).readText())
  check(decoded.required == null && decoded.list.isEmpty() && decoded.bytes.contentEquals(byteArrayOf(0,1,-1)) && decoded.namedBytes.isEmpty() && decoded.hash.contentEquals(byteArrayOf(0,1,-1)) && decoded.raw == null && decoded.lookup.containsKey("nil") && decoded.lookup["nil"] == null && decoded.container == null && decoded.pointerZero == 0 && decoded.zeroList?.isEmpty() == true && decoded.rawOptional == null && decoded.rawZero == JSONPresence.Null && decoded.emptyable == null && decoded.c == "c" && decoded.tree.children?.get(0)?.children?.size == 1) { "zero values changed" }
- check(full.omitted == "o" && full.container == mapOf("x" to 2) && full.zeroList == listOf(1) && full.rawOptional != null && full.rawZero is JSONPresence.Value && full.emptyable?.note == "n") { "values changed" }
+ check(full.omitted == "o" && full.container == mapOf("x" to 2) && full.zeroList == listOf(1) && full.rawOptional != null && full.rawZero is JSONPresence.Value && full.emptyable?.note == "n" && full.numbers.i8 == -8 && full.numbers.u32 == 4294967295L && full.numbers.f32 == 1.5f && full.any == JsonPrimitive("x") && full.meta["k"] == JsonPrimitive(1) && decoded.any == null && decoded.meta.isEmpty()) { "values changed" }
  val encoded = json.parseToJsonElement(json.encodeToString(decoded)).jsonObject
  check(encoded["required"].toString() == "null" && encoded["bytes"].toString() == "\"AAH/\"" && encoded["hash"].toString() == "\"AAH/\"" && encoded["rawZero"].toString() == "null" && !encoded.containsKey("container") && !encoded.containsKey("rawOptional") && !encoded.containsKey("omitted") && !encoded.containsKey("emptyable")) { "encoding changed" }
  check(json.decodeFromString<testJSONWire>(json.encodeToString(full)).container == mapOf("x" to 2)) { "round trip changed" }
@@ -539,7 +567,7 @@ fun main(args: Array<String>) {
   let decoded = try decoder.decode(testJSONWire.self, from: payload)
   let full = try decoder.decode(testJSONWire.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
   guard decoded.required == nil && decoded.list.isEmpty && decoded.bytes == Data([0,1,255]) && decoded.namedBytes.isEmpty && decoded.hash == Data([0,1,255]) && decoded.raw == nil && decoded.lookup.keys.contains("nil") && decoded.container == nil && decoded.pointerZero == 0 && decoded.zeroList?.isEmpty == true && decoded.rawOptional == nil && decoded.emptyable == nil && decoded.c == "c" && decoded.decoder == "decoder" && decoded.encoder == "encoder" && decoded.CodingKeys == "keys" && decoded.tree.children?.first?.children?.count == 1, case .null = decoded.rawZero else { fatalError("zero contract") }
-  guard full.omitted == "o" && full.container?["x"] == 2 && full.zeroList == [1] && full.rawOptional != nil && full.emptyable?.note == "n", case .value = full.rawZero else { fatalError("value contract") }
+  guard full.omitted == "o" && full.container?["x"] == 2 && full.zeroList == [1] && full.rawOptional != nil && full.emptyable?.note == "n" && full.numbers.i8 == -8 && full.numbers.u32 == 4294967295 && full.numbers.f32 == 1.5 && full.any == .string("x") && full.meta["k"] == .number(1) && decoded.any == nil && decoded.meta.isEmpty, case .value = full.rawZero else { fatalError("value contract") }
   let encoded = try JSONSerialization.jsonObject(with: encoder.encode(decoded)) as! [String: Any]
   guard encoded["required"] is NSNull && encoded["rawZero"] is NSNull && encoded["container"] == nil && encoded["rawOptional"] == nil && encoded["omitted"] == nil && encoded["emptyable"] == nil && encoded["bytes"] as? String == "AAH/" && encoded["c"] as? String == "c" else { fatalError("encode contract") }
   for key in ["required", "list", "raw"] {

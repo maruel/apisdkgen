@@ -3,6 +3,7 @@
 package apisdkgen
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,8 +16,8 @@ import (
 )
 
 var (
-	kotlinReservedNames              = []string{"ApiClient", "ApiException", "Boolean", "ByteArray", "ByteStringSerializer", "Double", "Duration", "DurationSerializer", "Instant", "InstantSerializer", "Int", "JSONPresence", "JSONPresenceSerializer", "JsonDecoder", "JsonElement", "JsonEncoder", "JsonNull", "JsonUnquotedLiteral", "List", "Long", "Map", "String"}
-	swiftReservedNames               = []string{"ApiClient", "ApiError", "Bool", "Data", "Date", "Double", "Int", "JSONPresence", "JSONValue", "String", "TimeInterval"}
+	kotlinReservedNames              = []string{"ApiClient", "ApiException", "Boolean", "ByteArray", "ByteStringSerializer", "Double", "Duration", "DurationSerializer", "Float", "Instant", "InstantSerializer", "Int", "JSONPresence", "JSONPresenceSerializer", "JsonDecoder", "JsonElement", "JsonEncoder", "JsonNull", "JsonUnquotedLiteral", "List", "Long", "Map", "String"}
+	swiftReservedNames               = []string{"ApiClient", "ApiError", "Bool", "Data", "Date", "Double", "Float", "Int", "JSONPresence", "JSONValue", "String", "TimeInterval"}
 	typeScriptValidatorReservedNames = []string{"Array", "JSON", "Math", "Number", "Object", "ObjectValue", "Record", "TypeError", "ValidatorInput", "ValueValidator", "asBoolean", "asNumber", "asObject", "asString", "asTime", "validateArray", "validateRecord"}
 )
 
@@ -44,6 +45,28 @@ func checkMapKey(t reflect.Type) error {
 var apitimeTypes = []apispec.SpecialType{
 	{Type: apitimeType, TSType: "Date", KTType: "Instant", SwiftType: "Date", DocType: "time (seconds)", TSValidate: "asTime(%[1]s, %[2]q)"},
 	{Type: apitimeDurationType, TSType: "number /* seconds */", KTType: "Duration", SwiftType: "TimeInterval", DocType: "duration (seconds)", TSValidate: "asNumber(%[1]s, %[2]q)"},
+}
+
+// jsonValueTypes maps the Go types that hold any JSON value, null included, in
+// every SDK whose SpecialTypes does not map them: any and jsontext.Value,
+// which json.RawMessage aliases. A map[string]any is an object of them.
+//
+// Immutable.
+var jsonValueTypes = []apispec.SpecialType{
+	{Type: reflect.TypeFor[any](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"},
+	{Type: reflect.TypeFor[jsontext.Value](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"},
+}
+
+// withDefaults returns specials followed by each entry of defaults whose type
+// specials does not map.
+func withDefaults(specials, defaults []apispec.SpecialType) []apispec.SpecialType {
+	out := slices.Clone(specials)
+	for _, d := range defaults {
+		if !hasSpecial(specials, d.Type) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // lookupSpecial returns the matching SpecialType entry for t, or nil.
@@ -291,6 +314,13 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 		if _, ok := names[a.name]; !ok {
 			names[a.name] = nil
+		}
+	}
+	// Each client decodes an error response as the error model type.
+	if len(v.d.cfg.Routes) > 0 {
+		name := clientErrorModel(v.d.cfg).TypeName
+		if names[name] == nil {
+			return fmt.Errorf("error model type %q is not a generated type; seed it with ExtraSeeds or set ErrorModel.TypeName", name)
 		}
 	}
 	queryNames := map[string]reflect.Type{}
@@ -688,7 +718,7 @@ func tsPrimitiveValidator[C ~string](c *apispec.Config[C], t reflect.Type, pathE
 	switch t.Kind() {
 	case reflect.String:
 		return fmt.Sprintf("asString(%s, %q)", pathExpr, pathLit), nil
-	case reflect.Int, reflect.Int32, reflect.Int64, reflect.Uint64, reflect.Float64:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
 		return fmt.Sprintf("asNumber(%s, %q)", pathExpr, pathLit), nil
 	case reflect.Bool:
 		return fmt.Sprintf("asBoolean(%s, %q)", pathExpr, pathLit), nil
@@ -731,16 +761,8 @@ func goTypeToDocValue[C ~string](c *apispec.Config[C], t reflect.Type, nullable 
 	switch t.Kind() {
 	case reflect.String:
 		return "string", nil
-	case reflect.Int:
-		return "int", nil
-	case reflect.Int32:
-		return "int32", nil
-	case reflect.Int64:
-		return "int64", nil
-	case reflect.Uint64:
-		return "uint64", nil
-	case reflect.Float64:
-		return "float64", nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		return t.Kind().String(), nil
 	case reflect.Bool:
 		return "boolean", nil
 	case reflect.Slice:

@@ -370,10 +370,7 @@ func TestStorageSchema(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					path := schemaPath(t, t.TempDir(), "package v1\n")
-					want := tc.want
-					if tc.spec.Validate() == nil {
-						want = "storage schema " + path + ": " + want
-					}
+					want := "storage schema " + path + ": " + tc.want
 					s := NewStorageSchema(path, tc.spec)
 					if err := s.Generate(); err == nil || err.Error() != want {
 						t.Fatalf("Generate: %v; want %s", err, want)

@@ -47,6 +47,20 @@ type. A JSON schema describes what `encoding/json/v2` reads and writes with
 its default options; read and write the files with it. `apispec.JSON` states
 its null rules.
 
+A generation command usually handles every API and schema of a repository and
+offers a check mode for CI:
+
+```go
+apis := []apisdkgen.API{api}
+schemas := []apisdkgen.StorageSchema{schema}
+if *check {
+    return apisdkgen.Verify(apis, schemas)
+}
+return apisdkgen.Generate(apis, schemas)
+```
+
+Both process every entry and return all failures together.
+
 See the [Go documentation](https://pkg.go.dev/github.com/maruel/apisdkgen)
 for the generator and specification contracts.
 
