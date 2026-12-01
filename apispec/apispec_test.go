@@ -96,7 +96,7 @@ func TestConfig(t *testing.T) {
 					name string
 					cfg  Config[testName]
 				}{
-					{"package listed", Config[testName]{Routes: routes, SDKPackagePaths: map[string]struct{}{pkg: {}}}},
+					{"package listed", Config[testName]{Routes: routes, SDKPackagePaths: []string{pkg}}},
 					{"custom error model", Config[testName]{Routes: routes, ErrorModel: ClientErrorModel{TypeName: "Failure"}}},
 					{"no routes", Config[testName]{}},
 				} {

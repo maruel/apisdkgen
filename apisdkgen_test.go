@@ -366,7 +366,7 @@ type É string
 					if err := os.WriteFile(filepath.Join(dir, name), []byte("package fixture\ntype testEnvelope struct{}\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{reflect.TypeFor[testEnvelope]().PkgPath(): {}}, ExtraSeeds: []reflect.Type{reflect.TypeFor[testEnvelope]()}}
+					cfg := apispec.Config[string]{SDKPackagePaths: []string{reflect.TypeFor[testEnvelope]().PkgPath()}, ExtraSeeds: []reflect.Type{reflect.TypeFor[testEnvelope]()}}
 					api := NewAPI(filepath.Join(dir, "sdk"), "FixtureSDK", NewVersion("v1", dir, cfg))
 					api.Languages = []Language{TypeScript}
 					if err := api.Generate(); err != nil {
@@ -429,7 +429,7 @@ type É string
 				root := filepath.Join(t.TempDir(), "sdk")
 				errorType := reflect.TypeFor[mcpschematest.JSONRPCResponse]()
 				api := NewAPI(root, "FixtureSDK", specVersion(func(c *apispec.Config[string]) {
-					c.SDKPackagePaths = map[string]struct{}{errorType.PkgPath(): {}}
+					c.SDKPackagePaths = []string{errorType.PkgPath()}
 					c.ExtraSeeds = []reflect.Type{errorType}
 					c.ErrorModel = apispec.ClientErrorModel{TypeName: errorType.Name()}
 					c.ClientScopes = []apispec.ClientScope{{Name: "ws", PathPrefix: "/ws/{wsID}", Parameter: "wsID"}}
@@ -626,7 +626,7 @@ type É string
 					t.Fatal(err)
 				}
 				constant := NewVersion("v1", source, apispec.Config[string]{
-					SDKPackagePaths: map[string]struct{}{reflect.TypeFor[State]().PkgPath(): {}},
+					SDKPackagePaths: []string{reflect.TypeFor[State]().PkgPath()},
 					ExtraSeeds:      []reflect.Type{reflect.TypeFor[State]()},
 				})
 				first := emptyVersion()
@@ -798,7 +798,7 @@ func testGeneratePackage(t *testing.T) {
 		DocumentExtraSeeds: true,
 		APIDocIntro:        "Fixture <intro> & details.",
 		ErrorDoc:           "Errors carry a code.",
-		SDKPackagePaths:    map[string]struct{}{item.PkgPath(): {}},
+		SDKPackagePaths:    []string{item.PkgPath()},
 		ExtraSeeds:         []reflect.Type{reflect.TypeFor[testGeneratedErrorResponse]()},
 		ErrorModel:         apispec.ClientErrorModel{TypeName: "testGeneratedErrorResponse", TSDetailsExpr: "undefined", KTDetailsExpr: "null"},
 		ErrorCodes: []apispec.ErrorCodeSpec[testGeneratedErrorCode]{
@@ -961,7 +961,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 	custom := func(change func(*apispec.SpecialType), routes ...apispec.Route) Version {
 		mapping := apispec.SpecialType{Type: meta, TSType: meta.Name(), KTType: meta.Name(), SwiftType: meta.Name(), TSSource: "export interface testCustomMeta {}", KotlinSource: "class testCustomMeta", SwiftSource: "struct testCustomMeta {}"}
 		change(&mapping)
-		return NewVersion("v1", ".", apispec.Config[string]{KotlinPackage: "fixture.api", SDKPackagePaths: map[string]struct{}{meta.PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{mapping}, Routes: routes})
+		return NewVersion("v1", ".", apispec.Config[string]{KotlinPackage: "fixture.api", SDKPackagePaths: []string{meta.PkgPath()}, SpecialTypes: []apispec.SpecialType{mapping}, Routes: routes})
 	}
 	discovery := func(seed reflect.Type, change func(*apispec.Config[testGeneratedErrorCode])) Version {
 		cfg := discoveryConfig(seed)
@@ -1055,7 +1055,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 			c.Routes[0].Query = reflect.TypeFor[testEmbeddedQueryFields]()
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[Foundation]())
 		}), `invalid SDK types: generated Swift type name "Foundation" conflicts with a generated declaration`},
-		{"non-ASCII alias name", TypeScript, NewVersion("v1", aliasSource, apispec.Config[string]{SDKPackagePaths: map[string]struct{}{event.PkgPath(): {}}, ExtraSeeds: []reflect.Type{reflect.TypeFor[É]()}}), `invalid SDK types: invalid generated alias name "É"`},
+		{"non-ASCII alias name", TypeScript, NewVersion("v1", aliasSource, apispec.Config[string]{SDKPackagePaths: []string{event.PkgPath()}, ExtraSeeds: []reflect.Type{reflect.TypeFor[É]()}}), `invalid SDK types: invalid generated alias name "É"`},
 		{"Swift named map key", Swift, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testNamedKeyMap]() }), `testNamedKeyMap.values: generated Swift JSON maps require string keys: map[apisdkgen.testMapKey]int maps to testMapKey`},
 		{"JSON string option", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONStringOption]() }), `loading docs: apisdkgen.testJSONStringOption.Value: json option string is not supported; use an explicit wire field or a SpecialTypes entry`},
 		{"embedded pointer", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONPointerEmbed]() }), `loading docs: apisdkgen.testJSONPointerEmbed.ClientScope: embedded pointer fields may be absent from JSON; embed by value or give the field a JSON name`},
@@ -1091,7 +1091,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"recursive container outside SDK packages", TypeScript, discovery(reflect.TypeFor[testRecursiveMap](), func(c *apispec.Config[testGeneratedErrorCode]) { c.SDKPackagePaths = nil }), "loading docs: recursive container apisdkgen.testRecursiveMap must belong to an SDK package or have a SpecialType mapping"},
 		{"reflected name collision", TypeScript, discovery(reflect.TypeFor[ClientScope](), func(c *apispec.Config[testGeneratedErrorCode]) {
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[apispec.ClientScope]())
-			c.SDKPackagePaths[reflect.TypeFor[apispec.ClientScope]().PkgPath()] = struct{}{}
+			c.SDKPackagePaths = append(c.SDKPackagePaths, reflect.TypeFor[apispec.ClientScope]().PkgPath())
 		}), `invalid SDK types: generated type name "ClientScope" is shared by apisdkgen.ClientScope and apispec.ClientScope`},
 		{"TypeScript runtime name", TypeScript, discovery(reflect.TypeFor[APIClient](), func(*apispec.Config[testGeneratedErrorCode]) {}), `invalid SDK types: TypeScript type name "APIClient" conflicts with a generated declaration`},
 		{"TypeScript validator helper name", TypeScript, discovery(reflect.TypeFor[ValidatorInput](), func(c *apispec.Config[testGeneratedErrorCode]) { c.Routes[0].IsSSE = true }), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
@@ -1114,7 +1114,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"custom validator collides with helper", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "asString"; s.TSValidate = "asString(%[1]s,%[2]q)" }), `invalid SDK types: TypeScript custom validator "asString" conflicts with a generated declaration`},
 		{"custom validator collides with global", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "JSON"; s.TSValidate = "JSON(%[1]s)" }), `invalid SDK types: TypeScript custom validator "JSON" conflicts with a generated declaration`},
 		{"custom scalar collides with a global", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[Date](), TSType: "Date", TSSource: "export type Date = string"}}}), `invalid SDK types: TypeScript type name "Date" conflicts with a generated declaration`},
-		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SDKPackagePaths: map[string]struct{}{reflect.TypeFor[ValidatorInput]().PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ValidatorInput](), TSType: "ValidatorInput", TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
+		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SDKPackagePaths: []string{reflect.TypeFor[ValidatorInput]().PkgPath()}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ValidatorInput](), TSType: "ValidatorInput", TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
 		{"custom SSE field without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: reflect.TypeFor[testMetaEnvelope](), IsSSE: true}), `validatetestMetaEnvelope: testMetaEnvelope.meta: SSE type apisdkgen.testCustomMeta requires TSValidate`},
 		{"custom SSE event without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: event, IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "custom", Handler: "onCustom", Resp: meta}}}), `invalid SDK types: SSE type apisdkgen.testCustomMeta requires TSValidate`},
 		{"OpenAPI path parameter spelling", TypeScript, specVersion(func(c *apispec.Config[string]) {
@@ -1297,7 +1297,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 func specVersion(change func(*apispec.Config[string])) Version {
 	cfg := apispec.Config[string]{
 		KotlinPackage:   "fixture.api",
-		SDKPackagePaths: map[string]struct{}{reflect.TypeFor[testSDKEvent]().PkgPath(): {}},
+		SDKPackagePaths: []string{reflect.TypeFor[testSDKEvent]().PkgPath()},
 		Routes:          []apispec.Route{{Name: "getEvent", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testSDKEvent]()}},
 	}
 	change(&cfg)
@@ -1308,7 +1308,7 @@ func specVersion(change func(*apispec.Config[string])) Version {
 func emptyVersion() Version {
 	return NewVersion("v2", ".", apispec.Config[string]{
 		KotlinPackage: "fixture.v2", APIDocTitle: "Empty API",
-		SDKPackagePaths: map[string]struct{}{reflect.TypeFor[testSSEError]().PkgPath(): {}},
+		SDKPackagePaths: []string{reflect.TypeFor[testSSEError]().PkgPath()},
 		ExtraSeeds:      []reflect.Type{reflect.TypeFor[testSSEError]()},
 		ErrorModel:      apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"},
 	})
@@ -1316,7 +1316,7 @@ func emptyVersion() Version {
 
 func discoveryConfig(seed reflect.Type) apispec.Config[testGeneratedErrorCode] {
 	return apispec.Config[testGeneratedErrorCode]{
-		SDKPackagePaths: map[string]struct{}{seed.PkgPath(): {}},
+		SDKPackagePaths: []string{seed.PkgPath()},
 		Routes:          []apispec.Route{{Name: "get", Method: "GET", Path: "/", Resp: seed}},
 		ExtraSeeds:      []reflect.Type{reflect.TypeFor[testGeneratedErrorResponse]()},
 		ErrorModel:      apispec.ClientErrorModel{TypeName: "testGeneratedErrorResponse", TSDetailsExpr: "undefined", KTDetailsExpr: "null"},

@@ -95,8 +95,7 @@ func lookupSpecial[C ~string](c *apispec.Config[C], t reflect.Type) *apispec.Spe
 }
 
 func isSDKPkg[C ~string](c *apispec.Config[C], pkgPath string) bool {
-	_, ok := c.SDKPackagePaths[pkgPath]
-	return ok || pkgPath == apidtoPkgPath
+	return pkgPath == apidtoPkgPath || slices.Contains(c.SDKPackagePaths, pkgPath)
 }
 
 // clientErrorModel returns the error model of c with the default of each

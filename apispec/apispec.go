@@ -110,7 +110,7 @@ type Config[C ~string] struct {
 	// SDKPackagePaths lists the packages whose named types the SDKs declare.
 	// With routes and the default ErrorModel, it includes the package of C,
 	// whose type the error code has.
-	SDKPackagePaths map[string]struct{}
+	SDKPackagePaths []string
 	// ExtraSeeds adds types that are not reachable through routes or error codes.
 	ExtraSeeds         []reflect.Type
 	DocumentExtraSeeds bool
@@ -196,7 +196,7 @@ func (c *Config[C]) Validate() error {
 		}
 	}
 	if code := reflect.TypeFor[C](); c.DefaultErrorModel() && code.PkgPath() != "" {
-		if _, ok := c.SDKPackagePaths[code.PkgPath()]; !ok {
+		if !slices.Contains(c.SDKPackagePaths, code.PkgPath()) {
 			return fmt.Errorf("error code type %s: add package %q to SDKPackagePaths", code, code.PkgPath())
 		}
 	}

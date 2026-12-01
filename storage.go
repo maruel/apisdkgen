@@ -136,9 +136,9 @@ func (s *StorageSchema) render() (string, []timeUse, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pkgs := map[string]struct{}{}
+	var pkgs []string
 	for _, t := range types {
-		pkgs[t.PkgPath()] = struct{}{}
+		pkgs = append(pkgs, t.PkgPath())
 	}
 	cfg := &apispec.Config[string]{SDKPackagePaths: pkgs, SpecialTypes: specials}
 	docs, err := loadDocsInDir(filepath.Dir(s.path), cfg, types)
