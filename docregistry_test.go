@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1187,7 +1188,7 @@ func testTypedQueryClients(t *testing.T) {
 					{Name: "rootBytesMap", Method: "POST", Path: "/root-bytes-map", Req: reflect.TypeFor[testRootBytesMap](), Resp: reflect.TypeFor[testRootBytesMap]()},
 					{Name: "rootArray", Method: "GET", Path: "/root-array", Resp: reflect.TypeFor[testSDKEvent](), IsArray: true},
 					{Name: "rateLimited", Method: "GET", Path: "/rate-limited", Resp: reflect.TypeFor[testSDKEvent]()},
-					{Name: "failed", Method: "GET", Path: "/failed", Resp: reflect.TypeFor[testSDKEvent]()},
+					{Name: "failed", Method: "GET", Path: "/failed", Resp: reflect.TypeFor[testSDKEvent](), HeadersArg: true},
 					{Name: "events", Path: "/events", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true},
 					{Name: "namedEvents", Path: "/events/named", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "ready", Handler: "onReady"}}},
 				},
@@ -1217,7 +1218,12 @@ func testTypedQueryClients(t *testing.T) {
 			ids := map[string]bool{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// Each call carries a new X-Request-ID, and a write also a new quoted Idempotency-Key.
-				if !strings.HasPrefix(r.URL.Path, "/events") {
+				// The caller of /failed overrides the X-Request-ID with one that the server replaces.
+				if r.URL.Path == "/failed" {
+					if id := r.Header.Get("X-Request-ID"); id != "caller id" {
+						t.Errorf("%s: X-Request-ID %q; want the caller's", r.URL.Path, id)
+					}
+				} else if !strings.HasPrefix(r.URL.Path, "/events") {
 					id, key := r.Header.Get("X-Request-ID"), r.Header.Get("Idempotency-Key")
 					write := r.Method != http.MethodGet
 					idsMu.Lock()
@@ -1232,12 +1238,14 @@ func testTypedQueryClients(t *testing.T) {
 					idsMu.Unlock()
 				}
 				if r.URL.Path == "/failed" {
-					e := apidto.Error[testGeneratedErrorCode]{Status: http.StatusBadRequest, Code: testGeneratedCodeBadRequest, Message: "bad item", Details: map[string]any{"id": "x"}}
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(e.Status)
-					if err := jsonv2.MarshalWrite(w, e.Response()); err != nil {
-						t.Errorf("encode error: %v", err)
-					}
+					apidto.RequestIDHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						e := apidto.Error[testGeneratedErrorCode]{Status: http.StatusBadRequest, Code: testGeneratedCodeBadRequest, Message: "bad item", Details: map[string]any{"id": "x"}, Cause: errors.New("internal")}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(e.Status)
+						if err := jsonv2.MarshalWrite(w, e.Response(r.Header.Get("X-Request-ID"))); err != nil {
+							t.Errorf("encode error: %v", err)
+						}
+					})).ServeHTTP(w, r)
 					return
 				}
 				if r.URL.Path == "/rate-limited" {

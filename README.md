@@ -22,7 +22,9 @@ JSON with `encoding/json/v2` and its default options; serve them with it. The
 `apispec` package documentation states the field, presence, and null rules,
 and the forms of `apidto.Time` and `apidto.Duration`, the times and
 durations. Clients decode errors in the format of `apidto.ErrorResponse`
-unless a version configures another error model.
+unless a version configures another error model. Its message never holds the
+cause; its request ID, from `apidto.RequestIDHandler`, matches the server log
+and the `requestId` of the generated client errors.
 
 `Generate` and `Verify` reject a change that breaks a version released in the
 most recent Git tag reachable from HEAD, comparing each version's

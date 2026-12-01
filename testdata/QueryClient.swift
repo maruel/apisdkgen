@@ -60,14 +60,16 @@ extension URLSession {
             _ = try await client.rateLimited()
             preconditionFailure("rate limit was not rejected")
         } catch let error as ApiError {
-            precondition(error.statusCode == 429 && error.code == .other("UNKNOWN") && error.message == "rate limit exceeded\n" && error.retryAfter == "7")
+            precondition(error.statusCode == 429 && error.code == .other("UNKNOWN") && error.message == "rate limit exceeded\n" && error.retryAfter == "7" && error.requestId.map { $0.count == 22 && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } } == true)
         }
         do {
-            _ = try await client.failed()
+            _ = try await client.failed(headers: ["X-Request-ID": "caller id"])
             preconditionFailure("error response was not rejected")
         } catch let error as ApiError {
-            precondition(error.statusCode == 400 && error.code == .BadRequest && error.message == "bad item" && error.details?["id"] == .string("x") && error.retryAfter == nil)
+            precondition(error.statusCode == 400 && error.code == .BadRequest && error.message == "bad item" && error.details?["id"] == .string("x") && error.retryAfter == nil && error.requestId?.isEmpty == false && error.requestId != "caller id")
         }
+        let body = ErrorResponse(error: ErrorDetails(code: .BadRequest, message: "", request_id: "r"), details: nil)
+        precondition(body.error.request_id == "r")
         for stream in [client.events(query: query), client.eventsReconnecting(query: query), client.namedEvents(query: query), client.namedEventsReconnecting(query: query)] {
             var iterator = stream.makeAsyncIterator()
             let event = try await iterator.next()

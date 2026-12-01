@@ -42,11 +42,15 @@ fun main() = runBlocking {
     val controls = CopyOnWriteArrayList<String>()
     val modeRequests = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
     val isolationIDs = CopyOnWriteArrayList<String?>()
+    val rejectedIDs = CopyOnWriteArrayList<String?>()
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     server.createContext("/events") { exchange ->
         val mode = exchange.requestURI.rawQuery.orEmpty()
         val attempt = modeRequests.computeIfAbsent(mode) { AtomicInteger() }.incrementAndGet()
         if (mode.startsWith("cursor=http-error")) {
+            rejectedIDs.add(exchange.requestHeaders.getFirst("X-Request-ID"))
+            // The plain stream gets a server-assigned ID; the named one falls back to the sent ID.
+            if (mode == "cursor=http-error-plain") exchange.responseHeaders.add("X-Request-ID", "server-id")
             exchange.responseHeaders.add("Retry-After", "7")
             exchange.sendResponseHeaders(503, -1)
             exchange.close()
@@ -177,7 +181,9 @@ fun main() = runBlocking {
                 }
                 error("HTTP rejection was swallowed")
             } catch (e: ApiException) {
-                check(e.statusCode == 503 && e.message == "SSE connection failed: HTTP 503" && e.retryAfter == "7")
+                val sent = rejectedIDs.last()
+                check(sent != null && Regex("[A-Za-z0-9_-]{22}").matches(sent)) { "SSE request sent X-Request-ID $sent" }
+                check(e.statusCode == 503 && e.message == "SSE connection failed: HTTP 503" && e.retryAfter == "7" && e.requestId == if (named) sent else "server-id")
             }
             check(modeRequests["cursor=$rejected"]?.get() == 1) { "HTTP rejection was retried" }
         }

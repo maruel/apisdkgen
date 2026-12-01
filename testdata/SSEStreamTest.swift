@@ -34,10 +34,18 @@ import Foundation
             let before = Transport.requests.count
             var rejected = (named ? client.eventsReconnecting(cursor: "http-error") : client.plainEventsReconnecting(cursor: "http-error")).makeAsyncIterator()
             do { _ = try await rejected.next(); preconditionFailure("HTTP rejection was swallowed") }
-            catch let error as ApiError { precondition(!named && error.statusCode == 503 && error.retryAfter == "7") }
+            catch let error as ApiError {
+                // Without an echoed X-Request-ID, the error reports the sent one.
+                let sent = Transport.requests.last?.value(forHTTPHeaderField: "X-Request-ID")
+                precondition(!named && error.statusCode == 503 && error.retryAfter == "7" && sent?.count == 22 && error.requestId == sent)
+            }
             catch let error as URLError { precondition(named && error.code == .badServerResponse) }
             precondition(Transport.requests.count == before + 1, "HTTP rejection must be terminal")
+            precondition(Transport.requests.last?.value(forHTTPHeaderField: "X-Request-ID")?.count == 22, "SSE requests must send X-Request-ID")
         }
+        var echoed = client.plainEvents(cursor: "http-error-echo").makeAsyncIterator()
+        do { _ = try await echoed.next(); preconditionFailure("HTTP rejection was swallowed") }
+        catch let error as ApiError { precondition(error.requestId == "server-id", "The echoed X-Request-ID must win") }
         var plainRecovered = client.plainEventsReconnecting(cursor: "transport-plain").makeAsyncIterator()
         let plainValue = try await plainRecovered.next()
         precondition(plainValue?.kind == "recovered" && Transport.attempts["transport-plain"] == 2)

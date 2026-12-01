@@ -7,6 +7,8 @@ export class APIError extends Error {
     public details?: Record<string, unknown>,
     /** The response's raw Retry-After header: delay seconds or an HTTP date. */
     public retryAfter: string | null = null,
+    /** The X-Request-ID that the server echoed or, without one, that the call sent; the server logs the cause under it. */
+    public requestId: string | null = null,
   ) {
     super(code);
   }

@@ -28,16 +28,16 @@ fun main(args: Array<String>) = runBlocking {
             client.rateLimited()
             error("rate limit was not rejected")
         } catch (e: ApiException) {
-            check(e.statusCode == 429 && e.code == testGeneratedErrorCode.Other("UNKNOWN") && e.message == "rate limit exceeded\n" && e.retryAfter == "7")
+            check(e.statusCode == 429 && e.code == testGeneratedErrorCode.Other("UNKNOWN") && e.message == "rate limit exceeded\n" && e.retryAfter == "7" && Regex("[A-Za-z0-9_-]{22}").matches(e.requestId ?: ""))
         }
         try {
-            client.failed()
+            client.failed(mapOf("X-Request-ID" to "caller id"))
             error("error response was not rejected")
         } catch (e: ApiException) {
-            check(e.statusCode == 400 && e.code == testGeneratedErrorCode.BadRequest && e.message == "bad item" && e.details?.get("id") == kotlinx.serialization.json.JsonPrimitive("x") && e.retryAfter == null)
+            check(e.statusCode == 400 && e.code == testGeneratedErrorCode.BadRequest && e.message == "bad item" && e.details?.get("id") == kotlinx.serialization.json.JsonPrimitive("x") && e.retryAfter == null && !e.requestId.isNullOrEmpty() && e.requestId != "caller id")
         }
-        val body: ErrorResponse = ErrorResponse(error = ErrorDetails(code = testGeneratedErrorCode.BadRequest, message = ""))
-        check(body.details == null)
+        val body: ErrorResponse = ErrorResponse(error = ErrorDetails(code = testGeneratedErrorCode.BadRequest, message = "", request_id = "r"))
+        check(body.details == null && body.error.request_id == "r")
         check(client.events(query).first().kind == "listed")
         check(client.eventsReconnecting(query).first().kind == "listed")
         check(client.namedEvents(query).first().kind == "listed")

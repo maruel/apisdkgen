@@ -92,7 +92,7 @@ extension URLSession {
         case "transport-plain":
             if Transport.attempts[mode] == 1 { throw URLError(.networkConnectionLost) }
             content = "data: {\"kind\":\"recovered\"}\n\n"
-        case "http-error", "backoff": content = ""
+        case "http-error", "http-error-echo", "backoff": content = ""
         case "cursor-isolation": content = "id: observed\ndata: {\"kind\":\"isolation\"}\n\n"
         case "plain-reconnect":
             Transport.reconnectCount += 1
@@ -139,7 +139,7 @@ extension URLSession {
         let task = TransportTask()
         Transport.task = task
         return (AsyncBytes(content: Array(content.utf8), task: task, idle: mode == "idle", failAtEnd: mode == "read-failure", signalEOF: mode == "backoff"),
-                HTTPURLResponse(url: request.url!, statusCode: mode == "http-error" ? 503 : 200, httpVersion: nil,
-                    headerFields: mode == "http-error" ? ["Retry-After": "7"] : nil)!)
+                HTTPURLResponse(url: request.url!, statusCode: mode.hasPrefix("http-error") ? 503 : 200, httpVersion: nil,
+                    headerFields: mode == "http-error-echo" ? ["Retry-After": "7", "X-Request-ID": "server-id"] : mode == "http-error" ? ["Retry-After": "7"] : nil)!)
     }
 }

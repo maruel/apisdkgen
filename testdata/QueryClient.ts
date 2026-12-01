@@ -29,15 +29,15 @@ async function main() {
     await client.rateLimited();
     throw new Error("rate limit was not rejected");
   } catch (error) {
-    if (!(error instanceof APIError) || error.status !== 429 || error.code !== "UNKNOWN" || error.message !== "rate limit exceeded\n" || error.retryAfter !== "7") throw error;
+    if (!(error instanceof APIError) || error.status !== 429 || error.code !== "UNKNOWN" || error.message !== "rate limit exceeded\n" || error.retryAfter !== "7" || !/^[A-Za-z0-9_-]{22}$/.test(error.requestId ?? "")) throw error;
   }
   try {
-    await client.failed();
+    await client.failed({"X-Request-ID": "caller id"});
     throw new Error("error response was not rejected");
   } catch (error) {
-    if (!(error instanceof APIError) || error.status !== 400 || error.code !== testGeneratedErrorCodeBadRequest || error.message !== "bad item" || error.details?.id !== "x" || error.retryAfter !== null) throw error;
+    if (!(error instanceof APIError) || error.status !== 400 || error.code !== testGeneratedErrorCodeBadRequest || error.message !== "bad item" || error.details?.id !== "x" || error.retryAfter !== null || !error.requestId || error.requestId === "caller id") throw error;
   }
-  const code: testGeneratedErrorCode = ({ error: { code: testGeneratedErrorCodeBadRequest, message: "" } } satisfies ErrorResponse).error.code;
+  const code: testGeneratedErrorCode = ({ error: { code: testGeneratedErrorCodeBadRequest, message: "", request_id: "r" } } satisfies ErrorResponse).error.code;
   void code;
   client.events(query, {onMessage() {}, onError(error) { throw error; }});
   client.namedEvents(query, {onMessage() {}, onError(error) { throw error; }});

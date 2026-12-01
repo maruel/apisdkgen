@@ -1,9 +1,15 @@
 # Pending apisdkgen release notes
 
-- Regenerated TypeScript, Kotlin, and Swift clients send `X-Request-ID` on every call and
-  `Idempotency-Key` on methods other than GET and HEAD. Callers can supply their own values.
+- Regenerated TypeScript, Kotlin, and Swift clients send `X-Request-ID` on every JSON call and
+  `Idempotency-Key` on methods other than GET and HEAD. Kotlin and Swift also send
+  `X-Request-ID` on each SSE connection; TypeScript cannot, since `EventSource` sets no
+  headers. Callers can supply their own values.
   If you serve browser clients across origins, allow both headers in your CORS configuration
   before deploying regenerated clients.
+- The TypeScript `APIError`, Kotlin `ApiException`, and Swift `ApiError` expose `requestId`: the
+  `X-Request-ID` that the server echoed or, without one, that the call sent. Show it to users so
+  that they can quote it. Browser clients across origins read the echoed header only if your CORS
+  configuration exposes `X-Request-ID`.
 - JSON storage schemas now follow the default field selection, null handling, and byte encoding
   of `encoding/json/v2`. Read and write stored files with its default options. Regenerate your
   schemas. Fixed-size byte arrays now encode as base64 strings. If that breaks compatibility
@@ -26,9 +32,15 @@
   the previous tag already stores it; a new storage version uses the `apidto` types. Encode
   TOML with `toml.NewEncoder(w).EnableMarshalerInterface()` so that it writes numbers.
 - `apidto` also holds the REST error format, generic in your error-code type `C`:
-  `ErrorResponse[C]`, which encodes as `{"error":{"code":...,"message":...},"details":{...}}`
-  with `details` omitted when empty, and the server error `Error[C]` with `Status`, `Code`,
-  `Message`, `Details`, and `Cause`, whose `Response` method returns the body to write. A
+  `ErrorResponse[C]`, which encodes as
+  `{"error":{"code":...,"message":...,"request_id":...},"details":{...}}` with `request_id` and
+  `details` omitted when empty, and the server error `Error[C]` with `Status`, `Code`,
+  `Message`, `Details`, and `Cause`. `e.Response(r.Header.Get("X-Request-ID"))` returns
+  the body to write: its message is `Message` only, never the cause; log `e.Error()`, which
+  includes the cause, with the request ID. Serve your API through `apidto.RequestIDHandler`: it
+  keeps the client's `X-Request-ID` when it is 1 to 64 characters of printable ASCII without
+  space, such as a UUID or base64, otherwise replaces it with a random ID, and echoes it in the
+  response. A
   version with routes and no `ErrorModel.TypeName` now generates clients that decode
   `apidto.ErrorResponse[C]`, declared as `ErrorResponse` and `ErrorDetails` with the code typed by
   `C`; Swift `ApiError.details` now holds the details. Delete your own error envelope types,
