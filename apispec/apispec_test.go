@@ -86,6 +86,36 @@ func TestConfig(t *testing.T) {
 				})
 			}
 		})
+		t.Run("error code package", func(t *testing.T) {
+			t.Parallel()
+			routes := []Route{{Name: "get", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testResponse]()}}
+			pkg := reflect.TypeFor[testName]().PkgPath()
+			t.Run("valid", func(t *testing.T) {
+				t.Parallel()
+				for _, tc := range []struct {
+					name string
+					cfg  Config[testName]
+				}{
+					{"package listed", Config[testName]{Routes: routes, SDKPackagePaths: map[string]struct{}{pkg: {}}}},
+					{"custom error model", Config[testName]{Routes: routes, ErrorModel: ClientErrorModel{TypeName: "Failure"}}},
+					{"no routes", Config[testName]{}},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						t.Parallel()
+						if err := tc.cfg.Validate(); err != nil {
+							t.Fatal(err)
+						}
+					})
+				}
+			})
+			t.Run("error", func(t *testing.T) {
+				t.Parallel()
+				want := `error code type apispec.testName: add package "` + pkg + `" to SDKPackagePaths`
+				if err := (&Config[testName]{Routes: routes}).Validate(); err == nil || err.Error() != want {
+					t.Fatalf("Validate() = %v; want %q", err, want)
+				}
+			})
+		})
 	})
 }
 

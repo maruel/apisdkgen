@@ -41,12 +41,6 @@ func typeName(t reflect.Type) string {
 	return name
 }
 
-// defaultErrorModel reports whether the clients of c decode an error response
-// as apidto.ErrorResponse[C], under the name ErrorResponse.
-func defaultErrorModel[C ~string](c *apispec.Config[C]) bool {
-	return len(c.Routes) > 0 && c.ErrorModel.TypeName == ""
-}
-
 // checkMapKey rejects map type t whose key is an apidto time type: no SDK
 // converts the seconds of an object member name.
 func checkMapKey(t reflect.Type) error {
@@ -341,7 +335,7 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 	}
 	// Each client decodes an error response as the custom error model type.
-	if len(v.d.cfg.Routes) > 0 && !defaultErrorModel(v.d.cfg) {
+	if len(v.d.cfg.Routes) > 0 && !v.d.cfg.DefaultErrorModel() {
 		name := v.d.cfg.ErrorModel.TypeName
 		if names[name] == nil {
 			return fmt.Errorf("error model type %q is not a generated type; seed it with ExtraSeeds or set ErrorModel.TypeName", name)
@@ -726,7 +720,7 @@ func queryOnlyTypes[C ~string](c *apispec.Config[C], all []reflect.Type) (map[re
 // SpecialTypes dependencies of c to seeds.
 func appendConfigSeeds[C ~string](c *apispec.Config[C], seeds []reflect.Type) []reflect.Type {
 	seeds = append(seeds, c.ExtraSeeds...)
-	if defaultErrorModel(c) {
+	if c.DefaultErrorModel() {
 		seeds = append(seeds, reflect.TypeFor[apidto.ErrorResponse[C]]())
 	}
 	for _, special := range c.SpecialTypes {

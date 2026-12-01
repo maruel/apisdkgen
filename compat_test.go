@@ -299,6 +299,10 @@ func TestAPISurface(t *testing.T) {
 				{"nullable unconstrained response item narrows", typed(directionResponse, at(obj{"type": "array", "items": obj{"anyOf": []any{obj{}, obj{"type": "null"}}}})), typed(directionResponse, at(numList))},
 				{"unconstrained route response narrows", document(obj{"/": obj{"get": operation("get", nil, true)}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, num)}}, obj{})},
 				{"unconstrained event payload narrows", events(obj{}), events(ref("Done"))},
+				{"route response drops null", document(obj{"/": obj{"get": operation("get", nil, nullList)}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, strList)}}, obj{})},
+				{"route response drops one of its alternatives", document(obj{"/": obj{"get": operation("get", nil, obj{"anyOf": []any{strList, numList, obj{"type": "null"}}})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, obj{"anyOf": []any{strList, numList}})}}, obj{})},
+				{"nullable route response item narrows", document(obj{"/": obj{"get": operation("get", nil, obj{"type": []any{"array", "null"}, "items": obj{}})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, obj{"type": []any{"array", "null"}, "items": num})}}, obj{})},
+				{"response map value drops null", typed(directionResponse, at(obj{"type": "object", "additionalProperties": obj{"type": []any{"string", "null"}}})), typed(directionResponse, at(obj{"type": "object", "additionalProperties": str}))},
 				{"null spelling and wrappers", typed(directionBoth, testFields{"id": field(obj{"anyOf": []any{obj{"type": "null"}, ref("Other")}}, true)}),
 					typed(directionBoth, testFields{"id": field(obj{"allOf": []any{obj{"anyOf": []any{ref("Other"), obj{"type": "null", "description": "None."}}}}, "description": "ID."}, true)})},
 			} {
@@ -396,6 +400,12 @@ func TestAPISurface(t *testing.T) {
 				}},
 				{"narrowed response item may be null", typed(directionResponse, testFields{"at": field(anyList, true)}), typed(directionResponse, testFields{"at": field(obj{"type": []any{"array", "null"}, "items": num}, true)}), []string{
 					`type T: field "at" may be null`,
+				}},
+				{"route response may be null", document(obj{"/": obj{"get": operation("get", nil, strList)}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, nullList)}}, obj{}), []string{
+					`route GET / get: response changed from "string[]" to "string[] | null"`,
+				}},
+				{"request map value drops null", typed(directionRequest, at(obj{"type": "object", "additionalProperties": obj{"type": []any{"string", "null"}}})), typed(directionRequest, at(obj{"type": "object", "additionalProperties": str})), []string{
+					`type T: field "at" type changed from "Record<string, string | null>" to "Record<string, string>"`,
 				}},
 				{"constrained route response narrows", document(obj{"/": obj{"get": operation("get", nil, obj{"type": "integer"})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, index)}}, obj{}), []string{
 					`route GET / get: response changed from "integer" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,

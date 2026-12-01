@@ -357,8 +357,10 @@ func (s *schemaShape) appendResponseChange(out []string, what string, cur *schem
 }
 
 // subsumes reports whether s admits every value of cur, as far as its
-// unconstrained subschemas show: s is unconstrained, or s and cur differ only
-// in array items or map values that s subsumes.
+// unconstrained subschemas and alternatives show: s is unconstrained, an
+// alternative of s subsumes cur, s subsumes every alternative of cur, or s and
+// cur differ only in array items or map values that s subsumes. So a response
+// may drop null or another alternative.
 func (s *schemaShape) subsumes(cur *schemaShape) bool {
 	if s.canonical == cur.canonical {
 		return true
@@ -525,6 +527,12 @@ func subsumes(o, n any) bool {
 	if unconstrained(o) || canonicalJSON(o) == canonicalJSON(n) {
 		return true
 	}
+	if list, ok := anyOf(n); ok {
+		return !slices.ContainsFunc(list, func(m any) bool { return !subsumes(o, m) })
+	}
+	if list, ok := anyOf(o); ok {
+		return slices.ContainsFunc(list, func(m any) bool { return subsumes(m, n) })
+	}
 	om, ok := o.(map[string]any)
 	nm, ok2 := n.(map[string]any)
 	if !ok || !ok2 || len(om) != len(nm) {
@@ -554,15 +562,22 @@ func unconstrained(v any) bool {
 	if v == true {
 		return true
 	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	if len(m) == 0 {
+	if m, ok := v.(map[string]any); ok && len(m) == 0 {
 		return true
 	}
+	list, ok := anyOf(v)
+	return ok && slices.ContainsFunc(list, unconstrained)
+}
+
+// anyOf returns the alternatives of the canonical schema v when v is only an
+// anyOf, as a nullable schema is.
+func anyOf(v any) ([]any, bool) {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) != 1 {
+		return nil, false
+	}
 	list, ok := m["anyOf"].([]any)
-	return ok && len(m) == 1 && slices.ContainsFunc(list, unconstrained)
+	return list, ok
 }
 
 // canonicalSchema returns the canonical form of s including null.

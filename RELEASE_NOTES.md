@@ -35,14 +35,17 @@
   their `ExtraSeeds` entries, and your server error type, and use the `apidto` types instead:
   generation rejects another generated type named `ErrorResponse` or `ErrorDetails`. Client code
   that names a former body type of another name, such as `ErrorBody`, uses `ErrorDetails`. Set
-  `ErrorModel.TypeName` to keep your own model.
+  `ErrorModel.TypeName` to keep your own model. Generation rejects such a version when the
+  package of `C` is missing from `SDKPackagePaths`: add it. Without `ErrorCodes`, that version
+  used to type the code as a string.
 - The compatibility check accepts a response-only schema, property, array item, or map value
   that changes from unconstrained (`{}`, or a description-only schema such as an `any` field or a
   `SpecialTypes` entry without `JSONSchema`) to any schema. Clients accepted any value there. For
   example, a time field of a response-only type that changes from `"any"` to `"number"` no longer
   breaks. The same change in a request type, a type used in both directions, or an unreferenced
   type still breaks. Delete the `AcceptBreaks` entries for these changes: the check fails on an
-  entry that no longer occurs.
+  entry that no longer occurs. A response-only schema may also drop an alternative, such as null:
+  a route response that changes from `"Task[] | null"` to `"Task[]"` no longer breaks.
 - `validate.gen.ts` declares only the helpers its SSE validators use, so it compiles under
   `noUnusedLocals`.
 - `apispec.Config.AcceptBreaks` lets an API version take an intentional break: name the baseline

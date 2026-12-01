@@ -105,8 +105,11 @@ type ClientErrorModel struct {
 // query parameter names must be ASCII identifiers. String enums are generated
 // when reached through routes, ExtraSeeds, or configured error codes.
 type Config[C ~string] struct {
-	Routes          []Route
-	ClientScopes    []ClientScope
+	Routes       []Route
+	ClientScopes []ClientScope
+	// SDKPackagePaths lists the packages whose named types the SDKs declare.
+	// With routes and the default ErrorModel, it includes the package of C,
+	// whose type the error code has.
 	SDKPackagePaths map[string]struct{}
 	// ExtraSeeds adds types that are not reachable through routes or error codes.
 	ExtraSeeds         []reflect.Type
@@ -192,7 +195,19 @@ func (c *Config[C]) Validate() error {
 			return fmt.Errorf("routes[%d] (%q): %w", i, route.Name, err)
 		}
 	}
+	if code := reflect.TypeFor[C](); c.DefaultErrorModel() && code.PkgPath() != "" {
+		if _, ok := c.SDKPackagePaths[code.PkgPath()]; !ok {
+			return fmt.Errorf("error code type %s: add package %q to SDKPackagePaths", code, code.PkgPath())
+		}
+	}
 	return nil
+}
+
+// DefaultErrorModel reports whether the clients of c decode an error response
+// as [apidto.ErrorResponse] of C, under the name ErrorResponse: c has routes
+// and no ErrorModel.TypeName.
+func (c *Config[C]) DefaultErrorModel() bool {
+	return len(c.Routes) > 0 && c.ErrorModel.TypeName == ""
 }
 
 // AcceptedBreaks acknowledges the breaking changes that one API version takes
