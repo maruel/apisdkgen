@@ -809,8 +809,8 @@ export const clients = [v1(), v2()];
 		})
 		// #nosec G204 G702 -- The compiler and flags are fixed; the project is this test's generated temporary package.
 		runCommands(t, root, exec.CommandContext(t.Context(), "tsc", "--project", "ts"),
-			// An empty client leaves no unused declarations.
-			exec.CommandContext(t.Context(), "tsc", "--ignoreConfig", "--noEmit", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "bundler", "ts/v2/api.gen.ts"))
+			// Neither the SSE validators nor an empty client leave unused declarations.
+			exec.CommandContext(t.Context(), "tsc", "--ignoreConfig", "--noEmit", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ES2022,DOM", "ts/v1/api.gen.ts", "ts/v2/api.gen.ts"))
 	})
 	t.Run("Kotlin", func(t *testing.T) {
 		cp, plugin := kotlinToolchain(t)

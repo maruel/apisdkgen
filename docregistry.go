@@ -1501,52 +1501,6 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 		b.WriteString(" } from \"./types.gen\";\n\n")
 	}
 
-	// Helper functions.
-	b.WriteString("// ---- helpers ----\n\n")
-	b.WriteString("type ValidatorInput = unknown;\n")
-	b.WriteString("type ObjectValue = Record<string, ValidatorInput>;\n")
-	b.WriteString("type ValueValidator<T> = (v: ValidatorInput) => T;\n\n")
-	b.WriteString("function asObject(v: ValidatorInput, path: string): ObjectValue {\n")
-	b.WriteString("  if (typeof v !== \"object\" || v === null || Array.isArray(v)) {\n")
-	b.WriteString("    throw new TypeError(path + \": expected object\");\n")
-	b.WriteString("  }\n")
-	b.WriteString("  return v as ObjectValue;\n")
-	b.WriteString("}\n\n")
-	b.WriteString("function asString(v: ValidatorInput, path: string): string {\n")
-	b.WriteString("  if (typeof v !== \"string\") {\n")
-	b.WriteString("    throw new TypeError(path + \": expected string, got \" + typeof v);\n")
-	b.WriteString("  }\n")
-	b.WriteString("  return v;\n")
-	b.WriteString("}\n\n")
-	b.WriteString("function asNumber(v: ValidatorInput, path: string): number {\n")
-	b.WriteString("  if (typeof v !== \"number\" || Number.isNaN(v)) {\n")
-	b.WriteString("    throw new TypeError(path + \": expected number, got \" + typeof v);\n")
-	b.WriteString("  }\n")
-	b.WriteString("  return v;\n")
-	b.WriteString("}\n\n")
-	b.WriteString("function asBoolean(v: ValidatorInput, path: string): boolean {\n")
-	b.WriteString("  if (typeof v !== \"boolean\") {\n")
-	b.WriteString("    throw new TypeError(path + \": expected boolean, got \" + typeof v);\n")
-	b.WriteString("  }\n")
-	b.WriteString("  return v;\n")
-	b.WriteString("}\n\n")
-	b.WriteString("function validateArray<T>(v: ValidatorInput, path: string, elemValidator: ValueValidator<T>): T[] {\n")
-	b.WriteString("  if (!Array.isArray(v)) {\n")
-	b.WriteString("    throw new TypeError(path + \": expected array, got \" + (v === null ? \"null\" : typeof v));\n")
-	b.WriteString("  }\n")
-	b.WriteString("  return v.map((e) => elemValidator(e));\n")
-	b.WriteString("}\n\n")
-	b.WriteString("function validateRecord<T>(v: ValidatorInput, path: string, valValidator: ValueValidator<T>): Record<string, T> {\n")
-	b.WriteString("  if (typeof v !== \"object\" || v === null || Array.isArray(v)) {\n")
-	b.WriteString("    throw new TypeError(path + \": expected object, got \" + (v === null ? \"null\" : Array.isArray(v) ? \"array\" : typeof v));\n")
-	b.WriteString("  }\n")
-	b.WriteString("  const result: Record<string, T> = {};\n")
-	b.WriteString("  for (const k of Object.keys(v as ObjectValue)) {\n")
-	b.WriteString("    Object.defineProperty(result, k, { value: valValidator((v as ObjectValue)[k]), enumerable: true, writable: true, configurable: true });\n")
-	b.WriteString("  }\n")
-	b.WriteString("  return result;\n")
-	b.WriteString("}\n")
-
 	// Generate validators for SSE-relevant structs: EventMessage sub-types,
 	// TaskListEvent's referenced types, and UsageResp's referenced types.
 	discriminated := map[string]struct{}{}
@@ -1577,17 +1531,128 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 		}
 		fmt.Fprintf(&validators, "\nexport function validate%s(raw: ValidatorInput): %s {\n  return %s;\n}\n", t.Name(), d.routeJSONType(t, false, TypeScript), expr)
 	}
+	var code strings.Builder
 	if _, ok := seenTypes[apitimeType]; ok {
-		b.WriteString(`
+		code.WriteString(`
 /** Reads Go apitime.Time seconds since the Unix epoch, rounded to the millisecond. */
 function asTime(v: ValidatorInput, path: string): Date {
   return new Date(Math.round(asNumber(v, path) * 1000));
 }
 `)
 	}
-	b.WriteString(validators.String())
+	code.WriteString(validators.String())
+	b.WriteString("// ---- helpers ----\n\n")
+	b.WriteString(tsValidateHelpers(code.String()))
+	b.WriteString(code.String())
 
 	return out.write(filepath.Join(outDir, "validate.gen.ts"), b.String())
+}
+
+// tsValidateHelpers returns the validate.gen.ts helper declarations that code
+// uses, directly or through another helper, so that no unused declaration
+// fails a consumer's noUnusedLocals.
+func tsValidateHelpers(code string) string {
+	type decl struct{ name, src string }
+	types := []decl{
+		{"ValidatorInput", "type ValidatorInput = unknown;\n"},
+		{"ObjectValue", "type ObjectValue = Record<string, ValidatorInput>;\n"},
+		{"ValueValidator", "type ValueValidator<T> = (v: ValidatorInput) => T;\n"},
+	}
+	funcs := []decl{
+		{"asObject", `function asObject(v: ValidatorInput, path: string): ObjectValue {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) {
+    throw new TypeError(path + ": expected object");
+  }
+  return v as ObjectValue;
+}
+`},
+		{"asString", `function asString(v: ValidatorInput, path: string): string {
+  if (typeof v !== "string") {
+    throw new TypeError(path + ": expected string, got " + typeof v);
+  }
+  return v;
+}
+`},
+		{"asNumber", `function asNumber(v: ValidatorInput, path: string): number {
+  if (typeof v !== "number" || Number.isNaN(v)) {
+    throw new TypeError(path + ": expected number, got " + typeof v);
+  }
+  return v;
+}
+`},
+		{"asBoolean", `function asBoolean(v: ValidatorInput, path: string): boolean {
+  if (typeof v !== "boolean") {
+    throw new TypeError(path + ": expected boolean, got " + typeof v);
+  }
+  return v;
+}
+`},
+		{"validateArray", `function validateArray<T>(v: ValidatorInput, path: string, elemValidator: ValueValidator<T>): T[] {
+  if (!Array.isArray(v)) {
+    throw new TypeError(path + ": expected array, got " + (v === null ? "null" : typeof v));
+  }
+  return v.map((e) => elemValidator(e));
+}
+`},
+		{"validateRecord", `function validateRecord<T>(v: ValidatorInput, path: string, valValidator: ValueValidator<T>): Record<string, T> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) {
+    throw new TypeError(path + ": expected object, got " + (v === null ? "null" : Array.isArray(v) ? "array" : typeof v));
+  }
+  const result: Record<string, T> = {};
+  for (const k of Object.keys(v as ObjectValue)) {
+    Object.defineProperty(result, k, { value: valValidator((v as ObjectValue)[k]), enumerable: true, writable: true, configurable: true });
+  }
+  return result;
+}
+`},
+	}
+	// A declaration only refers to the ones before it, so one backward pass
+	// finds every use.
+	used := code
+	keep := func(ds []decl) []bool {
+		out := make([]bool, len(ds))
+		for i := len(ds) - 1; i >= 0; i-- {
+			if tsIdentUsed(used, ds[i].name) {
+				out[i] = true
+				used += ds[i].src
+			}
+		}
+		return out
+	}
+	keepFuncs := keep(funcs)
+	keepTypes := keep(types)
+	var b strings.Builder
+	for i, d := range types {
+		if keepTypes[i] {
+			b.WriteString(d.src)
+		}
+	}
+	for i, d := range funcs {
+		if keepFuncs[i] {
+			b.WriteString("\n")
+			b.WriteString(d.src)
+		}
+	}
+	return b.String()
+}
+
+// tsIdentUsed reports whether code holds name as a whole identifier.
+func tsIdentUsed(code, name string) bool {
+	isIdent := func(c byte) bool {
+		return c == '_' || c == '$' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+	}
+	for i := 0; ; {
+		j := strings.Index(code[i:], name)
+		if j < 0 {
+			return false
+		}
+		j += i
+		end := j + len(name)
+		if (j == 0 || !isIdent(code[j-1])) && (end == len(code) || !isIdent(code[end])) {
+			return true
+		}
+		i = j + 1
+	}
 }
 
 // generateTS generates the TypeScript API client as a createApiClient factory.

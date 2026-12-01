@@ -25,6 +25,8 @@
   version with `AcceptBreaks`. Storage rejects `time.Duration` and reads `time.Time` only where
   the previous tag already stores it; a new storage version uses the `apitime` types. Encode
   TOML with `toml.NewEncoder(w).EnableMarshalerInterface()` so that it writes numbers.
+- `validate.gen.ts` declares only the helpers its SSE validators use, so it compiles under
+  `noUnusedLocals`.
 - `apispec.Config.AcceptBreaks` lets an API version take an intentional break: name the baseline
   tag and the exact break messages that the compatibility check prints. The check fails on an
   unlisted break or on a listed break that no longer occurs. It ignores the list whenever the tag
