@@ -20,8 +20,8 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/go-cmp/cmp"
+	"github.com/maruel/apisdkgen/apidto"
 	"github.com/maruel/apisdkgen/apispec"
-	"github.com/maruel/apisdkgen/apitime"
 	"github.com/maruel/apisdkgen/testdata/mcpschematest"
 )
 
@@ -72,11 +72,11 @@ type testOpenAPIItem struct {
 	Origin  *testOpenAPIBase  `json:"origin,omitempty"`
 	Blob    []byte            `json:"blob,omitempty"`
 	Meta    json.RawMessage   `json:"meta,omitzero"`
-	Updated apitime.Time      `json:"updated"`
+	Updated apidto.Time       `json:"updated"`
 	// Expires is null without an expiry.
-	Expires *apitime.Time    `json:"expires"`
-	Took    apitime.Duration `json:"took,omitzero"`
-	History []apitime.Time   `json:"history"`
+	Expires *apidto.Time    `json:"expires"`
+	Took    apidto.Duration `json:"took,omitzero"`
+	History []apidto.Time   `json:"history"`
 	// Note is null until set.
 	Note     *string           `json:"note"`
 	Clear    *[]string         `json:"clear,omitempty"`
@@ -164,16 +164,16 @@ type testTime struct {
 }
 
 type testTimeKey struct {
-	M map[apitime.Time]int `json:"m"`
+	M map[apidto.Time]int `json:"m"`
 }
 
-// Time shares its name with apitime.Time.
+// Time shares its name with apidto.Time.
 type Time struct {
 	At string `json:"at"`
 }
 
 type testDurationKey struct {
-	M map[apitime.Duration]int `json:"m"`
+	M map[apidto.Duration]int `json:"m"`
 }
 
 type testCustomMarshaler struct {
@@ -950,6 +950,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		Token   string
 	}
 	type Foundation struct{}
+	type ErrorDetails struct{}
 	type É string //nolint:asciicheck // The reflected name exercises ASCII validation.
 	aliasSource := t.TempDir()
 	if err := os.WriteFile(filepath.Join(aliasSource, "types.go"), []byte("package fixture\ntype É string\n"), 0o600); err != nil {
@@ -960,7 +961,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 	custom := func(change func(*apispec.SpecialType), routes ...apispec.Route) Version {
 		mapping := apispec.SpecialType{Type: meta, TSType: meta.Name(), KTType: meta.Name(), SwiftType: meta.Name(), TSSource: "export interface testCustomMeta {}", KotlinSource: "class testCustomMeta", SwiftSource: "struct testCustomMeta {}"}
 		change(&mapping)
-		return NewVersion("v1", ".", apispec.Config[string]{KotlinPackage: "fixture.api", SDKPackagePaths: map[string]struct{}{meta.PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{mapping}, ExtraSeeds: testErrorSeeds(), Routes: routes})
+		return NewVersion("v1", ".", apispec.Config[string]{KotlinPackage: "fixture.api", SDKPackagePaths: map[string]struct{}{meta.PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{mapping}, Routes: routes})
 	}
 	discovery := func(seed reflect.Type, change func(*apispec.Config[testGeneratedErrorCode])) Version {
 		cfg := discoveryConfig(seed)
@@ -1073,14 +1074,16 @@ func testGenerateInvalidSpecification(t *testing.T) {
 			sse(reflect.TypeFor[testEmptyVariant](), nil)(c)
 			c.Discriminated = []string{"testEmptyVariant"}
 		}), `validatetestEmptyVariant: apisdkgen.testEmptyVariant.Text: omitempty omits the variant payload when it encodes as an empty value; use omitzero`},
-		{"duration", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDuration]() }), `loading docs: time.Duration has no SDK form; use apitime.Duration`},
-		{"time", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTime]() }), `loading docs: time.Time has no SDK form; use apitime.Time`},
-		{"time map key", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTimeKey]() }), `loading docs: map[apitime.Time]int: apitime.Time is not a map key`},
+		{"default error model name collision", TypeScript, specVersion(func(c *apispec.Config[string]) { c.ExtraSeeds = []reflect.Type{reflect.TypeFor[ErrorDetails]()} }), `invalid SDK types: generated type name "ErrorDetails" is shared by apisdkgen.ErrorDetails and apidto.ErrorDetails[string]`},
+		{"missing custom error model", TypeScript, specVersion(func(c *apispec.Config[string]) { c.ErrorModel.TypeName = "testMissingError" }), `invalid SDK types: error model type "testMissingError" is not a generated type; seed it with ExtraSeeds or set ErrorModel.TypeName`},
+		{"duration", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDuration]() }), `loading docs: time.Duration has no SDK form; use apidto.Duration`},
+		{"time", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTime]() }), `loading docs: time.Time has no SDK form; use apidto.Time`},
+		{"time map key", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTimeKey]() }), `loading docs: map[apidto.Time]int: apidto.Time is not a map key`},
 		{"SSE validator of a special type", TypeScript, specVersion(func(c *apispec.Config[string]) {
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[Time]())
-			c.Routes = append(c.Routes, apispec.Route{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apitime.Time](), IsSSE: true})
-		}), `invalid SDK types: TypeScript SSE validator "validateTime" of apitime.Time conflicts with another declaration`},
-		{"duration map key", Kotlin, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDurationKey]() }), `loading docs: map[apitime.Duration]int: apitime.Duration is not a map key`},
+			c.Routes = append(c.Routes, apispec.Route{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apidto.Time](), IsSSE: true})
+		}), `invalid SDK types: TypeScript SSE validator "validateTime" of apidto.Time conflicts with another declaration`},
+		{"duration map key", Kotlin, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDurationKey]() }), `loading docs: map[apidto.Duration]int: apidto.Duration is not a map key`},
 		{"recursive slice in Kotlin", Kotlin, discovery(reflect.TypeFor[testRecursiveSlice](), func(*apispec.Config[testGeneratedErrorCode]) {}), "invalid SDK types: Kotlin does not support recursive container alias apisdkgen.testRecursiveSlice"},
 		{"recursive map in Swift", Swift, discovery(reflect.TypeFor[testRecursiveMap](), func(*apispec.Config[testGeneratedErrorCode]) {}), "invalid SDK types: Swift does not support recursive container alias apisdkgen.testRecursiveMap"},
 		{"recursive pointer", TypeScript, discovery(reflect.TypeFor[testRecursivePointer](), func(*apispec.Config[testGeneratedErrorCode]) {}), "loading docs: recursive pointer type apisdkgen.testRecursivePointer is unsupported"},
@@ -1111,7 +1114,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"custom validator collides with helper", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "asString"; s.TSValidate = "asString(%[1]s,%[2]q)" }), `invalid SDK types: TypeScript custom validator "asString" conflicts with a generated declaration`},
 		{"custom validator collides with global", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "JSON"; s.TSValidate = "JSON(%[1]s)" }), `invalid SDK types: TypeScript custom validator "JSON" conflicts with a generated declaration`},
 		{"custom scalar collides with a global", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[Date](), TSType: "Date", TSSource: "export type Date = string"}}}), `invalid SDK types: TypeScript type name "Date" conflicts with a generated declaration`},
-		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SDKPackagePaths: map[string]struct{}{reflect.TypeFor[ErrorResponse]().PkgPath(): {}}, ExtraSeeds: testErrorSeeds(), SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ValidatorInput](), TSType: "ValidatorInput", TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
+		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SDKPackagePaths: map[string]struct{}{reflect.TypeFor[ValidatorInput]().PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ValidatorInput](), TSType: "ValidatorInput", TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
 		{"custom SSE field without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: reflect.TypeFor[testMetaEnvelope](), IsSSE: true}), `validatetestMetaEnvelope: testMetaEnvelope.meta: SSE type apisdkgen.testCustomMeta requires TSValidate`},
 		{"custom SSE event without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: event, IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "custom", Handler: "onCustom", Resp: meta}}}), `invalid SDK types: SSE type apisdkgen.testCustomMeta requires TSValidate`},
 		{"OpenAPI path parameter spelling", TypeScript, specVersion(func(c *apispec.Config[string]) {
@@ -1295,7 +1298,6 @@ func specVersion(change func(*apispec.Config[string])) Version {
 	cfg := apispec.Config[string]{
 		KotlinPackage:   "fixture.api",
 		SDKPackagePaths: map[string]struct{}{reflect.TypeFor[testSDKEvent]().PkgPath(): {}},
-		ExtraSeeds:      testErrorSeeds(),
 		Routes:          []apispec.Route{{Name: "getEvent", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testSDKEvent]()}},
 	}
 	change(&cfg)

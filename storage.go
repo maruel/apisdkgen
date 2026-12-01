@@ -171,7 +171,7 @@ func (s *StorageSchema) checkTimes(times []timeUse, old *apiSurface) error {
 				}
 			}
 		}
-		return fmt.Errorf("storage schema %s: %s: time.Time is only for released storage versions; store apitime.Time", s.path, u)
+		return fmt.Errorf("storage schema %s: %s: time.Time is only for released storage versions; store apidto.Time", s.path, u)
 	}
 	return nil
 }
@@ -181,7 +181,7 @@ func (s *StorageSchema) checkTimes(times []timeUse, old *apiSurface) error {
 // calling their methods.
 // json.RawMessage is an alias of jsontext.Value.
 //
-// time.Time remains for the storage versions released with it; apitime.Time
+// time.Time remains for the storage versions released with it; apidto.Time
 // replaces it.
 var jsonBuiltins = []apispec.SpecialType{
 	{Type: timeType, JSONSchema: `{"type":"string","format":"date-time"}`},
@@ -200,7 +200,7 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 	if spec.Format == apispec.JSON {
 		specials = withDefaults(specials, jsonBuiltins)
 	}
-	specials = slices.Concat(specials, apitimeTypes)
+	specials = slices.Concat(specials, apidtoTimeTypes)
 	seen := map[reflect.Type]struct{}{}
 	names := map[string]reflect.Type{}
 	var order []reflect.Type
@@ -219,10 +219,10 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 		}
 		seen[t] = struct{}{}
 		if t.Name() != "" && t.PkgPath() != "" {
-			at = timeUse{def: t.Name()}
+			at = timeUse{def: typeName(t)}
 		}
 		if t == durationType {
-			return errors.New("time.Duration has no storage form; store apitime.Duration")
+			return errors.New("time.Duration has no storage form; store apidto.Duration")
 		}
 		if hasSpecial(specials, t) {
 			return nil
@@ -245,8 +245,8 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 				return err
 			}
 			for _, f := range fields {
-				if err := walk(f.field.Type, timeUse{def: t.Name(), field: f.name}); err != nil {
-					return fmt.Errorf("%s.%s: %w", t.Name(), f.field.Name, err)
+				if err := walk(f.field.Type, timeUse{def: typeName(t), field: f.name}); err != nil {
+					return fmt.Errorf("%s.%s: %w", typeName(t), f.field.Name, err)
 				}
 			}
 		case reflect.Array, reflect.Slice:
@@ -267,10 +267,10 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 			// Scalars hold no other type.
 		}
 		if t.Name() != "" && t.PkgPath() != "" {
-			if prior, ok := names[t.Name()]; ok {
-				return fmt.Errorf("type name %q is shared by %s and %s", t.Name(), prior, t)
+			if prior, ok := names[typeName(t)]; ok {
+				return fmt.Errorf("type name %q is shared by %s and %s", typeName(t), prior, t)
 			}
-			names[t.Name()] = t
+			names[typeName(t)] = t
 			order = append(order, t)
 		}
 		return nil
@@ -300,9 +300,9 @@ func (u timeUse) String() string {
 }
 
 var (
-	// timeType is the type that SDKs reject for apitime.Time.
+	// timeType is the type that SDKs reject for apidto.Time.
 	timeType = reflect.TypeFor[time.Time]()
-	// durationType is the type that storage rejects for apitime.Duration:
+	// durationType is the type that storage rejects for apidto.Duration:
 	// encoding/json/v2 cannot encode it without a format option, and TOML
 	// would store nanoseconds.
 	durationType = reflect.TypeFor[time.Duration]()

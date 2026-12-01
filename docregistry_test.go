@@ -25,8 +25,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/maruel/apisdkgen/apidto"
 	"github.com/maruel/apisdkgen/apispec"
-	"github.com/maruel/apisdkgen/apitime"
 	"github.com/maruel/apisdkgen/testdata/mcpschematest"
 )
 
@@ -70,20 +70,6 @@ type testGeneratedErrorDetails struct {
 type testGeneratedErrorResponse struct {
 	Error testGeneratedErrorDetails `json:"error"`
 }
-
-// ErrorResponse has the shape that the default ErrorModel reads.
-type ErrorResponse struct {
-	Error   testErrorBody  `json:"error"`
-	Details map[string]any `json:"details,omitzero"`
-}
-
-type testErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// testErrorSeeds seeds the default error model of fixtures with routes.
-func testErrorSeeds() []reflect.Type { return []reflect.Type{reflect.TypeFor[ErrorResponse]()} }
 
 type testNamedBytes []byte
 
@@ -214,32 +200,32 @@ func (m testCustomMeta) MarshalJSON() ([]byte, error) {
 	return jsonv2.Marshal(fields)
 }
 
-// testTimes holds each layout of apitime values that a generated client
+// testTimes holds each layout of apidto times that a generated client
 // converts.
 type testTimes struct {
-	At       apitime.Time                `json:"at"`
-	Took     apitime.Duration            `json:"took"`
-	Expires  *apitime.Time               `json:"expires"`
-	Optional apitime.Time                `json:"optional,omitzero"`
-	Presence **apitime.Time              `json:"presence,omitzero"`
-	List     []apitime.Time              `json:"list"`
-	Maybe    []*apitime.Time             `json:"maybe"`
-	ByName   map[string]apitime.Time     `json:"byName"`
-	Spans    map[string]apitime.Duration `json:"spans"`
-	Entry    testTimeEntry               `json:"entry"`
-	Entries  []testTimeEntry             `json:"entries"`
+	At       apidto.Time                `json:"at"`
+	Took     apidto.Duration            `json:"took"`
+	Expires  *apidto.Time               `json:"expires"`
+	Optional apidto.Time                `json:"optional,omitzero"`
+	Presence **apidto.Time              `json:"presence,omitzero"`
+	List     []apidto.Time              `json:"list"`
+	Maybe    []*apidto.Time             `json:"maybe"`
+	ByName   map[string]apidto.Time     `json:"byName"`
+	Spans    map[string]apidto.Duration `json:"spans"`
+	Entry    testTimeEntry              `json:"entry"`
+	Entries  []testTimeEntry            `json:"entries"`
 }
 
 type testTimeEntry struct {
-	At apitime.Time `json:"at"`
+	At apidto.Time `json:"at"`
 }
 
-// testTimeList is a root that holds apitime.Time outside a struct.
-type testTimeList []apitime.Time
+// testTimeList is a root that holds apidto.Time outside a struct.
+type testTimeList []apidto.Time
 
 type testTimeQuery struct {
-	Since apitime.Time     `json:"since" query:"since"`
-	Took  apitime.Duration `json:"took" query:"took"`
+	Since apidto.Time     `json:"since" query:"since"`
+	Took  apidto.Duration `json:"took" query:"took"`
 }
 
 type testMetaEnvelope struct {
@@ -372,7 +358,7 @@ func testGeneratedClients(t *testing.T) {
 		t.Parallel()
 		discriminator := reflect.TypeFor[testDiscriminator]()
 		envelope := reflect.TypeFor[testEnvelope]()
-		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{discriminator.PkgPath(): {}}, ExtraSeeds: testErrorSeeds(), Discriminated: []string{discriminator.Name(), envelope.Name()}, Routes: []apispec.Route{
+		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{discriminator.PkgPath(): {}}, Discriminated: []string{discriminator.Name(), envelope.Name()}, Routes: []apispec.Route{
 			{Name: "events", Path: "/events", Resp: discriminator, IsSSE: true},
 			{Name: "envelopes", Path: "/envelopes", Resp: envelope, IsSSE: true},
 		}}
@@ -493,7 +479,7 @@ func testJSONWireClients(t *testing.T) {
 	}
 	t.Run("TypeScript", func(t *testing.T) {
 		t.Parallel()
-		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, ExtraSeeds: testErrorSeeds(), SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
+		cfg := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
 		root := generate(t, TypeScript, cfg)
 		proto := "special"
 		keysPayload, err := jsonv2.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
@@ -523,7 +509,7 @@ const missing: testJSONWire = withoutRequired;
 void missing;
 `, payload, full, keysPayload))
 	})
-	native := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, KotlinPackage: "wirecheck", ExtraSeeds: testErrorSeeds(), Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}}}
+	native := apispec.Config[string]{SDKPackagePaths: map[string]struct{}{typ.PkgPath(): {}}, KotlinPackage: "wirecheck", Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}}}
 	t.Run("Kotlin", func(t *testing.T) {
 		t.Parallel()
 		root := generate(t, Kotlin, native)
@@ -681,23 +667,23 @@ fun main(args: Array<String>) {
 // which it rounds half away from zero.
 func testTimeClients(t *testing.T) {
 	t.Parallel()
-	presence := new(apitime.UnixMilli(3))
+	presence := new(apidto.UnixMilli(3))
 	want := testTimes{
-		At: apitime.UnixMilli(1700000000123), Took: apitime.Milliseconds(1500), Presence: &presence,
-		List: []apitime.Time{apitime.UnixMilli(-1500), {}, apitime.UnixMilli(1)}, Maybe: []*apitime.Time{nil, new(apitime.UnixMilli(-1))},
-		ByName: map[string]apitime.Time{"a": apitime.UnixMilli(1000)}, Spans: map[string]apitime.Duration{"a": apitime.Milliseconds(-1)},
-		Entry: testTimeEntry{At: apitime.UnixMilli(1)}, Entries: []testTimeEntry{{At: apitime.UnixMilli(2)}},
+		At: apidto.UnixMilli(1700000000123), Took: apidto.Milliseconds(1500), Presence: &presence,
+		List: []apidto.Time{apidto.UnixMilli(-1500), {}, apidto.UnixMilli(1)}, Maybe: []*apidto.Time{nil, new(apidto.UnixMilli(-1))},
+		ByName: map[string]apidto.Time{"a": apidto.UnixMilli(1000)}, Spans: map[string]apidto.Duration{"a": apidto.Milliseconds(-1)},
+		Entry: testTimeEntry{At: apidto.UnixMilli(1)}, Entries: []testTimeEntry{{At: apidto.UnixMilli(2)}},
 	}
-	wantList := testTimeList{apitime.UnixMilli(-1500), apitime.UnixMilli(1)}
+	wantList := testTimeList{apidto.UnixMilli(-1500), apidto.UnixMilli(1)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/now":
-			var since apitime.Time
-			var took apitime.Duration
-			if err := since.UnmarshalText([]byte(r.URL.Query().Get("since"))); err != nil || since != apitime.UnixMilli(1700000000123) {
+			var since apidto.Time
+			var took apidto.Duration
+			if err := since.UnmarshalText([]byte(r.URL.Query().Get("since"))); err != nil || since != apidto.UnixMilli(1700000000123) {
 				t.Errorf("since = %d, %v; query %s", since, err, r.URL.RawQuery)
 			}
-			if err := took.UnmarshalText([]byte(r.URL.Query().Get("took"))); err != nil || took != apitime.Milliseconds(-1500) {
+			if err := took.UnmarshalText([]byte(r.URL.Query().Get("took"))); err != nil || took != apidto.Milliseconds(-1500) {
 				t.Errorf("took = %d, %v; query %s", took, err, r.URL.RawQuery)
 			}
 			if err := jsonv2.MarshalWrite(w, &since); err != nil {
@@ -715,7 +701,7 @@ func testTimeClients(t *testing.T) {
 				t.Errorf("encode list: %v", err)
 			}
 		case r.Method == http.MethodGet:
-			if err := jsonv2.MarshalWrite(w, []testTimeEntry{{At: apitime.UnixMilli(-1500)}}); err != nil {
+			if err := jsonv2.MarshalWrite(w, []testTimeEntry{{At: apidto.UnixMilli(-1500)}}); err != nil {
 				t.Errorf("encode entries: %v", err)
 			}
 		default:
@@ -725,7 +711,7 @@ func testTimeClients(t *testing.T) {
 				http.Error(w, "invalid", http.StatusBadRequest)
 				return
 			}
-			if diff := cmp.Diff(want, got, cmpopts.EquateComparable(apitime.Time{}, apitime.Duration{})); diff != "" {
+			if diff := cmp.Diff(want, got, cmpopts.EquateComparable(apidto.Time{}, apidto.Duration{})); diff != "" {
 				t.Errorf("request (-want +got):\n%s", diff)
 				http.Error(w, "unexpected", http.StatusBadRequest)
 				return
@@ -748,8 +734,8 @@ func testTimeClients(t *testing.T) {
 				{Name: "echo", Method: http.MethodPost, Path: "/times", Req: typ, Resp: typ},
 				{Name: "entries", Method: http.MethodGet, Path: "/times", Resp: reflect.TypeFor[testTimeEntry](), IsArray: true},
 				{Name: "list", Method: http.MethodPost, Path: "/list", Req: list, Resp: list},
-				{Name: "now", Method: http.MethodGet, Path: "/now", Query: reflect.TypeFor[testTimeQuery](), Resp: reflect.TypeFor[apitime.Time]()},
-				{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apitime.Time](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "span", Handler: "onSpan", Resp: reflect.TypeFor[apitime.Duration]()}}},
+				{Name: "now", Method: http.MethodGet, Path: "/now", Query: reflect.TypeFor[testTimeQuery](), Resp: reflect.TypeFor[apidto.Time]()},
+				{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apidto.Time](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "span", Handler: "onSpan", Resp: reflect.TypeFor[apidto.Duration]()}}},
 			},
 		}
 		if lang == TypeScript {
@@ -1179,12 +1165,13 @@ func testTypedQueryClients(t *testing.T) {
 	for _, lang := range []Language{Kotlin, Swift, TypeScript} {
 		t.Run(string(lang), func(t *testing.T) {
 			t.Parallel()
-			cfg := apispec.Config[string]{
+			// The clients decode errors with the default model, apidto's format
+			// with typed codes.
+			cfg := apispec.Config[testGeneratedErrorCode]{
 				SDKPackagePaths: map[string]struct{}{reflect.TypeFor[testQueryInput]().PkgPath(): {}},
 				KotlinPackage:   "querycheck",
 				APIDocTitle:     "Typed query fixture",
-				ExtraSeeds:      []reflect.Type{reflect.TypeFor[testSSEError]()},
-				ErrorModel:      apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSMessageExpr: "err.message", TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"},
+				ErrorCodes:      []apispec.ErrorCodeSpec[testGeneratedErrorCode]{{Code: testGeneratedCodeBadRequest, Status: 400}, {Code: testGeneratedCodeUnknown, Status: 500}},
 				SpecialTypes:    []apispec.SpecialType{{Type: reflect.TypeFor[testQueryIDs](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", JSONSchema: `{"type": "string", "pattern": "^[a-z]+(,[a-z]+)*$"}`}, {Type: reflect.TypeFor[testQueryScalar](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}},
 				Routes: []apispec.Route{
 					{Name: "list", Method: "GET", Path: "/items/{queryPath}", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent]()},
@@ -1200,6 +1187,7 @@ func testTypedQueryClients(t *testing.T) {
 					{Name: "rootBytesMap", Method: "POST", Path: "/root-bytes-map", Req: reflect.TypeFor[testRootBytesMap](), Resp: reflect.TypeFor[testRootBytesMap]()},
 					{Name: "rootArray", Method: "GET", Path: "/root-array", Resp: reflect.TypeFor[testSDKEvent](), IsArray: true},
 					{Name: "rateLimited", Method: "GET", Path: "/rate-limited", Resp: reflect.TypeFor[testSDKEvent]()},
+					{Name: "failed", Method: "GET", Path: "/failed", Resp: reflect.TypeFor[testSDKEvent]()},
 					{Name: "events", Path: "/events", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true},
 					{Name: "namedEvents", Path: "/events/named", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "ready", Handler: "onReady"}}},
 				},
@@ -1242,6 +1230,15 @@ func testTypedQueryClients(t *testing.T) {
 					}
 					ids[id], ids[key] = true, true
 					idsMu.Unlock()
+				}
+				if r.URL.Path == "/failed" {
+					e := apidto.Error[testGeneratedErrorCode]{Status: http.StatusBadRequest, Code: testGeneratedCodeBadRequest, Message: "bad item", Details: map[string]any{"id": "x"}}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(e.Status)
+					if err := jsonv2.MarshalWrite(w, e.Response()); err != nil {
+						t.Errorf("encode error: %v", err)
+					}
+					return
 				}
 				if r.URL.Path == "/rate-limited" {
 					// A plain-text body, not the error model, as a proxy or rate limiter sends.

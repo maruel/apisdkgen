@@ -256,7 +256,7 @@ public final class ApiClient {
     private let baseURL: String
     private let tokenProvider: (() -> String?)?
     private let urlSession: URLSession
-    // A Date outside a struct, such as a root, is Go apitime.Time seconds.
+    // A Date outside a struct, such as a root, is Go apidto.Time seconds.
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .custom { date, encoder in

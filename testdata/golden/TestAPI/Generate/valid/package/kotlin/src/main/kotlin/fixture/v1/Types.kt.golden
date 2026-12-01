@@ -54,9 +54,9 @@ object ByteStringSerializer : KSerializer<ByteArray> {
     override fun deserialize(decoder: Decoder): ByteArray = java.util.Base64.getDecoder().decode(decoder.decodeString())
 }
 
-/** Encodes Go apitime.Time as seconds since the Unix epoch, rounded half away from zero to the millisecond. */
+/** Encodes Go apidto.Time as seconds since the Unix epoch, rounded half away from zero to the millisecond. */
 object InstantSerializer : KSerializer<Instant> {
-    override val descriptor = PrimitiveSerialDescriptor("apitime.Time", PrimitiveKind.DOUBLE)
+    override val descriptor = PrimitiveSerialDescriptor("apidto.Time", PrimitiveKind.DOUBLE)
     override fun serialize(encoder: Encoder, value: Instant) {
         // nanosecondsOfSecond is never negative, so ms is the floor.
         val ms = value.epochSeconds * 1000 + value.nanosecondsOfSecond / 1_000_000
@@ -68,9 +68,9 @@ object InstantSerializer : KSerializer<Instant> {
     override fun deserialize(decoder: Decoder): Instant = Instant.fromEpochMilliseconds(decodeMillis(decoder))
 }
 
-/** Encodes Go apitime.Duration as seconds, rounded half away from zero to the millisecond. */
+/** Encodes Go apidto.Duration as seconds, rounded half away from zero to the millisecond. */
 object DurationSerializer : KSerializer<Duration> {
-    override val descriptor = PrimitiveSerialDescriptor("apitime.Duration", PrimitiveKind.DOUBLE)
+    override val descriptor = PrimitiveSerialDescriptor("apidto.Duration", PrimitiveKind.DOUBLE)
     override fun serialize(encoder: Encoder, value: Duration) {
         // Beyond the Long range of nanoseconds, a Duration holds whole milliseconds.
         val ns = value.inWholeNanoseconds
@@ -81,13 +81,13 @@ object DurationSerializer : KSerializer<Duration> {
     override fun deserialize(decoder: Decoder): Duration = decodeMillis(decoder).milliseconds
 }
 
-/** Writes ms as the shortest decimal number of seconds, as Go apitime does. */
+/** Writes ms as the shortest decimal number of seconds, as Go apidto does. */
 private fun encodeMillis(encoder: Encoder, ms: Long) {
     if (encoder is JsonEncoder) encoder.encodeJsonElement(JsonUnquotedLiteral(java.math.BigDecimal.valueOf(ms, 3).stripTrailingZeros().toPlainString()))
     else encoder.encodeDouble(ms / 1000.0)
 }
 
-/** Reads exact seconds as milliseconds, rounded half away from zero, and null as zero, as Go apitime does. */
+/** Reads exact seconds as milliseconds, rounded half away from zero, and null as zero, as Go apidto does. */
 private fun decodeMillis(decoder: Decoder): Long {
     val text = if (decoder is JsonDecoder) {
         val v = decoder.decodeJsonElement().jsonPrimitive

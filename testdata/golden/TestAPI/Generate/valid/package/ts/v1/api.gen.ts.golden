@@ -2,7 +2,7 @@
 import type { testEmbeddedQueryRequest, testGeneratedErrorCode, testGeneratedErrorResponse, testOpenAPIBase, testOpenAPIItem, testOpenAPIItems } from "./types.gen";
 import { validatetestOpenAPIBase, validatetestOpenAPIItem } from "./validate.gen";
 
-/** Replaces Go apitime.Time seconds since the Unix epoch with a Date, rounded to the millisecond. */
+/** Replaces Go apidto.Time seconds since the Unix epoch with a Date, rounded to the millisecond. */
 function decodeTime(v: unknown): unknown {
   return typeof v === "number" ? new Date(Math.round(v * 1000)) : v;
 }
@@ -24,7 +24,7 @@ function decodetestOpenAPIItem(v: unknown): unknown {
   return decodeObject(v, [["updated", decodeTime], ["expires", decodeTime], ["history", (v) => decodeArray(v, decodeTime)], ["children", (v) => decodeArray(v, decodetestOpenAPIItem)]]);
 }
 
-/** Writes each Date as Go apitime.Time seconds since the Unix epoch. */
+/** Writes each Date as Go apidto.Time seconds since the Unix epoch. */
 function encodeTime(this: unknown, key: string, value: unknown): unknown {
   const raw = (this as Record<string, unknown>)[key];
   return raw instanceof Date ? raw.getTime() / 1000 : value;

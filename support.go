@@ -3,6 +3,7 @@
 package apisdkgen
 
 import (
+	_ "embed"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -51,7 +52,7 @@ func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C], types []reflec
 	needed := map[string]struct{}{}
 	for _, t := range types {
 		if t.Kind() == reflect.String {
-			needed[t.Name()] = struct{}{}
+			needed[typeName(t)] = struct{}{}
 		}
 	}
 	codeName := ""
@@ -85,77 +86,10 @@ func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C], types []reflec
 	// Pass 1: collect struct types and string alias declarations.
 	stringAliases := map[string]struct{}{}
 	for _, file := range files {
-		for _, decl := range file.Decls {
-			genDecl, ok := decl.(*ast.GenDecl)
-			if !ok || genDecl.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range genDecl.Specs {
-				typeSpec, ok := spec.(*ast.TypeSpec)
-				if !ok {
-					continue
-				}
-				switch t := ast.Unparen(typeSpec.Type).(type) {
-				case *ast.StructType:
-					var doc string
-					if typeSpec.Doc != nil {
-						doc = typeSpec.Doc.Text()
-					} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
-						doc = genDecl.Doc.Text()
-					}
-					fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
-					reg.typeFile[typeSpec.Name.Name] = fn
-					if doc = strings.TrimSpace(doc); doc != "" {
-						reg.typeDoc[typeSpec.Name.Name] = doc
-					}
-					fieldDocs := map[string]string{}
-					for _, field := range t.Fields.List {
-						var fdoc string
-						if field.Doc != nil {
-							fdoc = strings.TrimSpace(field.Doc.Text())
-						} else if field.Comment != nil {
-							fdoc = strings.TrimSpace(field.Comment.Text())
-						}
-						if fdoc != "" {
-							for _, name := range field.Names {
-								fieldDocs[name.Name] = fdoc
-							}
-						}
-					}
-					if len(fieldDocs) > 0 {
-						reg.fieldDoc[typeSpec.Name.Name] = fieldDocs
-					}
-				case *ast.Ident:
-					if t.Name == "string" {
-						fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
-						stringAliases[typeSpec.Name.Name] = struct{}{}
-						reg.typeFile[typeSpec.Name.Name] = fn
-						var doc string
-						if typeSpec.Doc != nil {
-							doc = typeSpec.Doc.Text()
-						} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
-							doc = genDecl.Doc.Text()
-						}
-						if doc = strings.TrimSpace(doc); doc != "" {
-							reg.typeDoc[typeSpec.Name.Name] = doc
-						}
-					}
-				case *ast.ArrayType, *ast.MapType:
-					// Named slice type.
-					fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
-					reg.typeFile[typeSpec.Name.Name] = fn
-					var doc string
-					if typeSpec.Doc != nil {
-						doc = typeSpec.Doc.Text()
-					} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
-						doc = genDecl.Doc.Text()
-					}
-					if doc = strings.TrimSpace(doc); doc != "" {
-						reg.typeDoc[typeSpec.Name.Name] = doc
-					}
-				}
-			}
-		}
+		reg.addTypeDecls(fset, file, stringAliases)
+	}
+	if err := reg.addAPIDTODocs(fset, types); err != nil {
+		return nil, err
 	}
 
 	// Resolve only constants belonging to reachable string aliases. Other
@@ -226,6 +160,11 @@ func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C], types []reflec
 	}
 	return reg, nil
 }
+
+// apidtoErrorSource documents the apidto error format types.
+//
+//go:embed apidto/error.go
+var apidtoErrorSource []byte
 
 // String enum extraction supports literals, local references, parentheses,
 // concatenation, string min/max, string/named-string conversions, and inherited const specs.

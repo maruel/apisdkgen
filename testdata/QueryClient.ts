@@ -1,5 +1,6 @@
 // Exercises typed URL queries independently of JSON bodies and SSE URLs.
 import { APIError, createApiClient } from "./api.gen";
+import { testGeneratedErrorCodeBadRequest, type ErrorResponse, type testGeneratedErrorCode } from "./types.gen";
 
 declare const process: { argv: string[] };
 const base = process.argv[2];
@@ -30,6 +31,14 @@ async function main() {
   } catch (error) {
     if (!(error instanceof APIError) || error.status !== 429 || error.code !== "UNKNOWN" || error.message !== "rate limit exceeded\n" || error.retryAfter !== "7") throw error;
   }
+  try {
+    await client.failed();
+    throw new Error("error response was not rejected");
+  } catch (error) {
+    if (!(error instanceof APIError) || error.status !== 400 || error.code !== testGeneratedErrorCodeBadRequest || error.message !== "bad item" || error.details?.id !== "x" || error.retryAfter !== null) throw error;
+  }
+  const code: testGeneratedErrorCode = ({ error: { code: testGeneratedErrorCodeBadRequest, message: "" } } satisfies ErrorResponse).error.code;
+  void code;
   client.events(query, {onMessage() {}, onError(error) { throw error; }});
   client.namedEvents(query, {onMessage() {}, onError(error) { throw error; }});
   for (const url of urls) {

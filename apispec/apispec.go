@@ -22,7 +22,7 @@
 //
 // # Times and durations
 //
-// [apitime.Time] and [apitime.Duration] are built in. They count
+// [apidto.Time] and [apidto.Duration] are built in. They count
 // milliseconds: Go writes the shortest JSON number of seconds that holds them,
 // such as 1700000000.123 or 1.5, a query parameter holds the same number as
 // text, and TOML holds a number of seconds as described by [TOML]. A reader
@@ -32,7 +32,7 @@
 // and Swift to Date and TimeInterval. Neither type is a map key. SDKs reject
 // time.Time and time.Duration, and storage rejects time.Duration. Storage
 // reads time.Time only in the files, definitions, and fields of the release
-// in the previous Git tag; new ones use apitime.Time. Outside a Git work tree,
+// in the previous Git tag; new ones use apidto.Time. Outside a Git work tree,
 // as for the release comparison, that rule does not apply.
 //
 // # SDK presence and null
@@ -74,10 +74,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/maruel/apisdkgen/apitime"
+	"github.com/maruel/apisdkgen/apidto"
 )
 
 // ClientErrorModel describes how generated clients extract API error details.
+//
+// An empty TypeName selects [apidto.ErrorResponse] of the error-code type C of
+// the [Config]: the SDKs declare it as ErrorResponse and its body as ErrorDetails,
+// with the code typed by C, so no other generated type may have either name.
+// Otherwise TypeName names a generated type, seeded with ExtraSeeds if no route
+// reaches it. Each empty expression reads the member of the apidto format,
+// except that a custom model has no details in Swift.
 type ClientErrorModel struct {
 	TypeName string
 
@@ -394,7 +401,7 @@ const (
 	//
 	// time.Time is an RFC 3339 string or null, and json.RawMessage, the same
 	// type as jsontext.Value, any value; an entry for them replaces that
-	// schema. An apitime type is a number or null.
+	// schema. An apidto time type is a number or null.
 	JSON Format = "JSON"
 	// TOML follows github.com/pelletier/go-toml/v2 decoding. An absent key
 	// decodes as its zero value, so no field is required, and TOML has no null.
@@ -403,7 +410,7 @@ const (
 	// the fields of its level, and the first field of a name wins. A byte
 	// slice has no TOML form and needs a SpecialTypes entry.
 	//
-	// An apitime type is a TOML integer or float of seconds, such as
+	// An apidto time type is a TOML integer or float of seconds, such as
 	// timeout = 1.5, written in plain decimal: underscores, a leading "+",
 	// hexadecimal, octal, binary, inf, and nan fail to load. go-toml/v2 reads
 	// such a number exactly, and also reads the text form as a string. It writes the number only when the encoder
@@ -465,9 +472,9 @@ func (s *Storage) Validate() error {
 }
 
 // checkTimeEntry rejects a SpecialTypes entry for t that replaces the built-in
-// apitime mapping.
+// apidto time mapping.
 func checkTimeEntry(t reflect.Type) error {
-	if t == reflect.TypeFor[apitime.Time]() || t == reflect.TypeFor[apitime.Duration]() {
+	if t == reflect.TypeFor[apidto.Time]() || t == reflect.TypeFor[apidto.Duration]() {
 		return fmt.Errorf("%s is built in", t)
 	}
 	return nil

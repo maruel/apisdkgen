@@ -1,4 +1,8 @@
-// Package apitime holds the times and durations of API and storage contracts.
+// Package apidto holds the types that API and storage contracts share.
+//
+// They are times, durations, and the error format of REST APIs.
+//
+// # Times and durations
 //
 // [Time] and [Duration] count milliseconds; that precision is their contract
 // in every encoding. Their JSON form is the shortest decimal number of
@@ -14,8 +18,25 @@
 // marshaler interface, and a string of the text form otherwise. Each type is
 // a struct, so no decoder stores a bare number as milliseconds.
 //
-// The apispec package documents the form of each SDK language.
-package apitime
+// # Errors
+//
+// An API answers a failed request with an HTTP error status and a JSON
+// [ErrorResponse]:
+//
+//	{"error":{"code":"NOT_FOUND","message":"task not found"},"details":{"id":"t1"}}
+//
+// Each error type is parameterized by the API's error-code type C, a string
+// type whose values clients compare. The message is text for people. Details
+// holds optional context of the failure; the member is absent when it is empty.
+//
+// A handler returns an [*Error], which adds the HTTP status and an optional
+// cause, and the server writes the body that [Error.Response] returns. The
+// application owns HTTP writing, logging, and the status and code of other
+// errors.
+//
+// [github.com/maruel/apisdkgen/apispec.ClientErrorModel] describes how the
+// SDKs decode it.
+package apidto
 
 import (
 	"bytes"

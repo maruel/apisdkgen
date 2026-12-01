@@ -3,6 +3,7 @@
 package apisdkgen
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -11,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/maruel/apisdkgen/apidto"
 	"github.com/maruel/apisdkgen/apispec"
-	"github.com/maruel/apisdkgen/apitime"
 )
 
 var (
@@ -22,29 +23,49 @@ var (
 )
 
 var (
-	apitimeType         = reflect.TypeFor[apitime.Time]()
-	apitimeDurationType = reflect.TypeFor[apitime.Duration]()
+	apidtoTimeType     = reflect.TypeFor[apidto.Time]()
+	apidtoDurationType = reflect.TypeFor[apidto.Duration]()
+	// apidtoPkgPath is an SDK package of every specification, so the SDKs
+	// declare the apidto error format; the time types stop the type walks.
+	apidtoPkgPath = apidtoTimeType.PkgPath()
 )
 
-// checkMapKey rejects map type t whose key is an apitime type: no SDK converts
-// the seconds of an object member name.
+// typeName returns the name that the outputs give to the named type t. An
+// instantiation of a generic apidto type drops its type arguments, so
+// apidto.ErrorResponse[pkg.ErrorCode] is ErrorResponse.
+func typeName(t reflect.Type) string {
+	if t.PkgPath() != apidtoPkgPath {
+		return t.Name()
+	}
+	name, _, _ := strings.Cut(t.Name(), "[")
+	return name
+}
+
+// defaultErrorModel reports whether the clients of c decode an error response
+// as apidto.ErrorResponse[C], under the name ErrorResponse.
+func defaultErrorModel[C ~string](c *apispec.Config[C]) bool {
+	return len(c.Routes) > 0 && c.ErrorModel.TypeName == ""
+}
+
+// checkMapKey rejects map type t whose key is an apidto time type: no SDK
+// converts the seconds of an object member name.
 func checkMapKey(t reflect.Type) error {
-	if k := t.Key(); k == apitimeType || k == apitimeDurationType {
+	if k := t.Key(); k == apidtoTimeType || k == apidtoDurationType {
 		return fmt.Errorf("%s: %s is not a map key", t, k)
 	}
 	return nil
 }
 
-// apitimeTypes maps the apitime types in every SDK and stops the type walks
-// of SDKs and storage at them; [docRegistry.schema] describes them.
+// apidtoTimeTypes maps the apidto time types in every SDK and stops the type
+// walks of SDKs and storage at them; [docRegistry.schema] describes them.
 // TypeScript converts each Time in the validators and client decoders, Kotlin
 // with the serializers of Types.kt, and Swift in the coding methods of each
 // struct and in the strategies of the client coders.
 //
 // Immutable.
-var apitimeTypes = []apispec.SpecialType{
-	{Type: apitimeType, TSType: "Date", KTType: "Instant", SwiftType: "Date", DocType: "time (seconds)", TSValidate: "asTime(%[1]s, %[2]q)"},
-	{Type: apitimeDurationType, TSType: "number /* seconds */", KTType: "Duration", SwiftType: "TimeInterval", DocType: "duration (seconds)", TSValidate: "asNumber(%[1]s, %[2]q)"},
+var apidtoTimeTypes = []apispec.SpecialType{
+	{Type: apidtoTimeType, TSType: "Date", KTType: "Instant", SwiftType: "Date", DocType: "time (seconds)", TSValidate: "asTime(%[1]s, %[2]q)"},
+	{Type: apidtoDurationType, TSType: "number /* seconds */", KTType: "Duration", SwiftType: "TimeInterval", DocType: "duration (seconds)", TSValidate: "asNumber(%[1]s, %[2]q)"},
 }
 
 // jsonValueTypes maps the Go types that hold any JSON value, null included, in
@@ -81,13 +102,16 @@ func lookupSpecial[C ~string](c *apispec.Config[C], t reflect.Type) *apispec.Spe
 
 func isSDKPkg[C ~string](c *apispec.Config[C], pkgPath string) bool {
 	_, ok := c.SDKPackagePaths[pkgPath]
-	return ok
+	return ok || pkgPath == apidtoPkgPath
 }
 
+// clientErrorModel returns the error model of c with the default of each
+// unset field. The default model is apidto.ErrorResponse[C].
 func clientErrorModel[C ~string](c *apispec.Config[C]) apispec.ClientErrorModel {
 	m := c.ErrorModel
 	if m.TypeName == "" {
 		m.TypeName = "ErrorResponse"
+		m.SwiftDetailsExpr = cmp.Or(m.SwiftDetailsExpr, "errResp.details")
 	}
 	if m.TSCodeExpr == "" {
 		m.TSCodeExpr = "err.error.code"
@@ -154,9 +178,9 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 		state[t] = sdkVisitActive
 		switch t {
 		case timeType:
-			return errors.New("time.Time has no SDK form; use apitime.Time")
+			return errors.New("time.Time has no SDK form; use apidto.Time")
 		case durationType:
-			return errors.New("time.Duration has no SDK form; use apitime.Duration")
+			return errors.New("time.Duration has no SDK form; use apidto.Duration")
 		}
 		if t.Kind() != reflect.Pointer && lookupSpecial(c, t) == nil && jsonMarshals(t) {
 			return fmt.Errorf("%s has a custom JSON or text marshaler; configure SpecialTypes", t)
@@ -294,19 +318,19 @@ func (v *sdkTypeValidator[C]) names() error {
 	}
 	names := map[string]reflect.Type{}
 	for _, t := range v.types {
-		_, alias := aliasNames[t.Name()]
+		_, alias := aliasNames[typeName(t)]
 		special := lookupSpecial(v.d.cfg, t)
 		hasSource := special != nil && (special.TSSource != "" || special.KotlinSource != "" || special.SwiftSource != "")
 		if t.Kind() != reflect.Struct && t.Kind() != reflect.Slice && t.Kind() != reflect.Map && !alias && !hasSource {
 			continue
 		}
-		if prior, ok := names[t.Name()]; ok && prior != t {
-			return fmt.Errorf("generated type name %q is shared by %s and %s", t.Name(), prior, t)
+		if prior, ok := names[typeName(t)]; ok && prior != t {
+			return fmt.Errorf("generated type name %q is shared by %s and %s", typeName(t), prior, t)
 		}
-		if !isIdentifier(t.Name()) {
-			return fmt.Errorf("invalid generated type name %q for %s", t.Name(), t)
+		if !isIdentifier(typeName(t)) {
+			return fmt.Errorf("invalid generated type name %q for %s", typeName(t), t)
 		}
-		names[t.Name()] = t
+		names[typeName(t)] = t
 	}
 	for _, a := range v.d.aliases {
 		if t, ok := names[a.name]; ok && t.Kind() != reflect.String {
@@ -316,9 +340,9 @@ func (v *sdkTypeValidator[C]) names() error {
 			names[a.name] = nil
 		}
 	}
-	// Each client decodes an error response as the error model type.
-	if len(v.d.cfg.Routes) > 0 {
-		name := clientErrorModel(v.d.cfg).TypeName
+	// Each client decodes an error response as the custom error model type.
+	if len(v.d.cfg.Routes) > 0 && !defaultErrorModel(v.d.cfg) {
+		name := v.d.cfg.ErrorModel.TypeName
 		if names[name] == nil {
 			return fmt.Errorf("error model type %q is not a generated type; seed it with ExtraSeeds or set ErrorModel.TypeName", name)
 		}
@@ -362,14 +386,14 @@ func (v *sdkTypeValidator[C]) names() error {
 		tsImports[reflect.TypeFor[C]().Name()] = struct{}{}
 	}
 
-	// A DTO named Date would shadow the type of each apitime.Time.
+	// A DTO named Date would shadow the type of each apidto.Time.
 	tsReserved := map[string]struct{}{"Date": {}}
 	for _, n := range []string{"APIClient", "APIError", "AbortSignal", "Array", "Error", "EventSource", "FetchFn", "JSON", "Math", "MessageEvent", "Object", "Omit", "Partial", "Pick", "Promise", "Record", "RequestInit", "Response", "String", "URLSearchParams", "decodeArray", "decodeObject", "decodeRecord", "decodeTime", "encodeTime", "globalThis"} {
 		if _, ok := tsImports[n]; ok {
 			tsReserved[n] = struct{}{}
 		}
 	}
-	// The client decodes each struct holding an apitime.Time with decode<Name>.
+	// The client decodes each struct holding an apidto.Time with decode<Name>.
 	for n := range tsImports {
 		if suffix, ok := strings.CutPrefix(n, "decode"); ok {
 			if _, ok := names[suffix]; ok {
@@ -402,13 +426,13 @@ func (v *sdkTypeValidator[C]) names() error {
 		for _, t := range needed {
 			special := lookupSpecial(v.d.cfg, t)
 			if t.Kind() != reflect.Struct && (special == nil || special.TSSource == "") {
-				if _, ok := aliasNames[t.Name()]; !ok {
+				if _, ok := aliasNames[typeName(t)]; !ok {
 					continue
 				}
 			}
-			switch t.Name() {
+			switch typeName(t) {
 			case "Array", "JSON", "Math", "Number", "Object", "ObjectValue", "Record", "TypeError", "ValidatorInput", "ValueValidator":
-				tsReserved[t.Name()] = struct{}{}
+				tsReserved[typeName(t)] = struct{}{}
 			}
 		}
 	}
@@ -442,10 +466,10 @@ func (v *sdkTypeValidator[C]) names() error {
 			if lookupSpecial(v.d.cfg, t) == nil {
 				continue
 			}
-			name := "validate" + t.Name()
+			name := "validate" + typeName(t)
 			prior, ok := roots[name]
 			if !ok {
-				prior, ok = names[t.Name()]
+				prior, ok = names[typeName(t)]
 			}
 			if _, custom := validators[name]; ok && prior != t || custom {
 				return fmt.Errorf("TypeScript SSE validator %q of %s conflicts with another declaration", name, t)
@@ -698,10 +722,13 @@ func queryOnlyTypes[C ~string](c *apispec.Config[C], all []reflect.Type) (map[re
 	return out, nil
 }
 
-// appendConfigSeeds appends the ExtraSeeds and SpecialTypes dependencies of c
-// to seeds.
+// appendConfigSeeds appends the ExtraSeeds, the default error model, and the
+// SpecialTypes dependencies of c to seeds.
 func appendConfigSeeds[C ~string](c *apispec.Config[C], seeds []reflect.Type) []reflect.Type {
 	seeds = append(seeds, c.ExtraSeeds...)
+	if defaultErrorModel(c) {
+		seeds = append(seeds, reflect.TypeFor[apidto.ErrorResponse[C]]())
+	}
 	for _, special := range c.SpecialTypes {
 		seeds = append(seeds, special.Dependencies...)
 	}
@@ -753,10 +780,10 @@ func goTypeToDocValue[C ~string](c *apispec.Config[C], t reflect.Type, nullable 
 		return "base64 string", nil
 	}
 	if (t.Kind() == reflect.Slice || t.Kind() == reflect.Map) && t.Name() != "" && isSDKPkg(c, t.PkgPath()) {
-		return t.Name(), nil
+		return typeName(t), nil
 	}
 	if t.Kind() == reflect.String && t.Name() != "" && isSDKPkg(c, t.PkgPath()) {
-		return t.Name(), nil
+		return typeName(t), nil
 	}
 	switch t.Kind() {
 	case reflect.String:
@@ -767,7 +794,7 @@ func goTypeToDocValue[C ~string](c *apispec.Config[C], t reflect.Type, nullable 
 		return "boolean", nil
 	case reflect.Slice:
 		if isSDKPkg(c, t.PkgPath()) {
-			return t.Name(), nil // Named slice.
+			return typeName(t), nil // Named slice.
 		}
 		e, err := goTypeToDoc(c, t.Elem())
 		if err != nil {
@@ -778,7 +805,7 @@ func goTypeToDocValue[C ~string](c *apispec.Config[C], t reflect.Type, nullable 
 		}
 		return e + "[]", nil
 	case reflect.Struct:
-		return t.Name(), nil
+		return typeName(t), nil
 	case reflect.Map:
 		k, err := goTypeToDoc(c, t.Key())
 		if err != nil {

@@ -1,6 +1,6 @@
 // Tests for the millisecond JSON, text and TOML codecs and the time package conversions.
 
-package apitime
+package apidto
 
 import (
 	"encoding/json/v2"

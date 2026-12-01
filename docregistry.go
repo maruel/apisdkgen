@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/doc/comment"
+	"go/parser"
+	"go/token"
 	"html"
 	"maps"
 	"math"
@@ -57,20 +60,20 @@ func (d *docRegistry[C]) addConfiguredErrorCodeAlias() error {
 	for i := range d.cfg.ErrorCodes {
 		code := d.cfg.ErrorCodes[i].Code
 		constants[i] = aliasConstant{
-			name:  t.Name() + snakeToPascal(string(code)),
+			name:  typeName(t) + snakeToPascal(string(code)),
 			value: string(code),
 		}
 	}
 	for i := range d.aliases {
-		if d.aliases[i].name == t.Name() {
+		if d.aliases[i].name == typeName(t) {
 			d.aliases[i].constants = constants
 			return nil
 		}
 	}
-	d.aliases = append(d.aliases, aliasInfo{name: t.Name(), constants: constants})
-	d.aliasNames[t.Name()] = struct{}{}
-	if d.typeDoc[t.Name()] == "" {
-		d.typeDoc[t.Name()] = "ErrorCode is a machine-readable API error identifier."
+	d.aliases = append(d.aliases, aliasInfo{name: typeName(t), constants: constants})
+	d.aliasNames[typeName(t)] = struct{}{}
+	if d.typeDoc[typeName(t)] == "" {
+		d.typeDoc[typeName(t)] = "ErrorCode is a machine-readable API error identifier."
 	}
 	slices.SortFunc(d.aliases, func(a, b aliasInfo) int {
 		return strings.Compare(a.name, b.name)
@@ -159,7 +162,7 @@ func (d *docRegistry[C]) discoverKotlinStructs() ([]sdkType, error) {
 	order = slices.DeleteFunc(order, func(t reflect.Type) bool { return t.Kind() != reflect.Struct })
 	result := make([]sdkType, len(order))
 	for i, t := range order {
-		result[i] = sdkType{Type: t, comment: d.cfg.SectionComments[t.Name()]}
+		result[i] = sdkType{Type: t, comment: d.cfg.SectionComments[typeName(t)]}
 	}
 	return result, nil
 }
@@ -202,12 +205,12 @@ import okhttp3.sse.EventSources
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 `)
-	// A root of an apitime type names its Kotlin type in this file.
+	// A root of an apidto time type names its Kotlin type in this file.
 	roots := routeSeedTypes(d.cfg, false)
-	if slices.Contains(roots, apitimeDurationType) {
+	if slices.Contains(roots, apidtoDurationType) {
 		b.WriteString("import kotlin.time.Duration\n")
 	}
-	if slices.Contains(roots, apitimeType) {
+	if slices.Contains(roots, apidtoTimeType) {
 		b.WriteString("import kotlin.time.Instant\n")
 	}
 	b.WriteString(`
@@ -543,7 +546,7 @@ func (d *docRegistry[C]) discoverSwiftStructs() ([]sdkType, error) {
 	order = slices.DeleteFunc(order, func(t reflect.Type) bool { return t.Kind() != reflect.Struct })
 	result := make([]sdkType, len(order))
 	for i, t := range order {
-		result[i] = sdkType{Type: t, comment: d.cfg.SectionComments[t.Name()]}
+		result[i] = sdkType{Type: t, comment: d.cfg.SectionComments[typeName(t)]}
 	}
 	return result, nil
 }
@@ -815,7 +818,7 @@ public final class ApiClient {
     private let baseURL: String
     private let tokenProvider: (() -> String?)?
     private let urlSession: URLSession
-    // A Date outside a struct, such as a root, is Go apitime.Time seconds.
+    // A Date outside a struct, such as a root, is Go apidto.Time seconds.
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .custom { date, encoder in
@@ -1026,7 +1029,7 @@ func (d *docRegistry[C]) discoverTSStructs() ([]sdkType, error) {
 	order = slices.DeleteFunc(order, func(t reflect.Type) bool { return t.Kind() != reflect.Struct })
 	result := make([]sdkType, len(order))
 	for i, t := range order {
-		result[i] = sdkType{Type: t, comment: d.typeFile[t.Name()]}
+		result[i] = sdkType{Type: t, comment: d.typeFile[typeName(t)]}
 	}
 	return result, nil
 }
@@ -1068,8 +1071,8 @@ func (d *docRegistry[C]) goTypeToTSValue(t reflect.Type, nullable bool) (string,
 		return "{ [key: string]: string}", nil
 	}
 
-	if _, ok := d.aliasNames[t.Name()]; ok {
-		return t.Name(), nil
+	if _, ok := d.aliasNames[typeName(t)]; ok {
+		return typeName(t), nil
 	}
 
 	switch t.Kind() {
@@ -1081,7 +1084,7 @@ func (d *docRegistry[C]) goTypeToTSValue(t reflect.Type, nullable bool) (string,
 		return "boolean", nil
 	case reflect.Slice:
 		if isSDKPkg(d.cfg, t.PkgPath()) {
-			return t.Name(), nil // Named slice.
+			return typeName(t), nil // Named slice.
 		}
 		e, err := d.goTypeToTS(t.Elem())
 		if err != nil {
@@ -1093,7 +1096,7 @@ func (d *docRegistry[C]) goTypeToTSValue(t reflect.Type, nullable bool) (string,
 		return e + "[]", nil
 	case reflect.Map:
 		if isSDKPkg(d.cfg, t.PkgPath()) {
-			return t.Name(), nil
+			return typeName(t), nil
 		}
 		k, err := d.goTypeToTS(t.Key())
 		if err != nil {
@@ -1105,7 +1108,7 @@ func (d *docRegistry[C]) goTypeToTSValue(t reflect.Type, nullable bool) (string,
 		}
 		return "{ [key: " + k + "]: " + v + "}", nil
 	case reflect.Struct:
-		return t.Name(), nil
+		return typeName(t), nil
 	default:
 		return "", fmt.Errorf("goTypeToTS: unhandled kind %s for %s", t.Kind(), t)
 	}
@@ -1113,10 +1116,10 @@ func (d *docRegistry[C]) goTypeToTSValue(t reflect.Type, nullable bool) (string,
 
 // emitTSStruct writes a TypeScript interface to b.
 func (d *docRegistry[C]) emitTSStruct(b *strings.Builder, t reflect.Type) error {
-	if doc := d.typeDoc[t.Name()]; doc != "" {
+	if doc := d.typeDoc[typeName(t)]; doc != "" {
 		b.WriteString(formatBlockDoc(doc, ""))
 	}
-	name := t.Name()
+	name := typeName(t)
 	fmt.Fprintf(b, "export interface %s {\n", name)
 	fields, err := d.schemaFields(t)
 	if err != nil {
@@ -1127,7 +1130,7 @@ func (d *docRegistry[C]) emitTSStruct(b *strings.Builder, t reflect.Type) error 
 		if err != nil {
 			return fmt.Errorf("%s.%s: %w", name, f.name, err)
 		}
-		b.WriteString(formatBlockDoc(d.fieldDoc[f.owner.Name()][f.field.Name], "  "))
+		b.WriteString(formatBlockDoc(d.fieldDoc[typeName(f.owner)][f.field.Name], "  "))
 		key := tsObjectKey(f.name)
 		if f.optional {
 			fmt.Fprintf(b, "  %s?: %s;\n", key, tsType)
@@ -1145,7 +1148,7 @@ func (d *docRegistry[C]) generateTSTypes(outDir string, out *preparedOutput) err
 	b.WriteString("// Code generated by apisdkgen. DO NOT EDIT.\n")
 	for _, special := range d.cfg.SpecialTypes {
 		if special.TSSource != "" {
-			fmt.Fprintf(&b, "import type { %s } from \"./custom.%s.gen\";\nexport type { %s } from \"./custom.%s.gen\";\n", special.TSType, special.Type.Name(), special.TSType, special.Type.Name())
+			fmt.Fprintf(&b, "import type { %s } from \"./custom.%s.gen\";\nexport type { %s } from \"./custom.%s.gen\";\n", special.TSType, typeName(special.Type), special.TSType, typeName(special.Type))
 		}
 	}
 
@@ -1165,7 +1168,7 @@ func (d *docRegistry[C]) generateTSTypes(outDir string, out *preparedOutput) err
 		return err
 	}
 	for _, ns := range namedSlices {
-		name := ns.Name()
+		name := typeName(ns)
 		b.WriteString("\n")
 		if doc := d.typeDoc[name]; doc != "" {
 			b.WriteString(formatBlockDoc(doc, ""))
@@ -1194,7 +1197,7 @@ func (d *docRegistry[C]) generateTSTypes(outDir string, out *preparedOutput) err
 
 	// Emit structs in discovery order.
 	for _, ks := range allStructs {
-		name := ks.Type.Name()
+		name := typeName(ks.Type)
 		b.WriteString("\n")
 		if err := d.emitTSStruct(&b, ks.Type); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -1252,14 +1255,14 @@ func (d *docRegistry[C]) tsFieldValueValidatorSeen(t reflect.Type, pathExpr, pat
 		return fmt.Sprintf("validateRecord(%s, %q, %s)", pathExpr, pathLit, fn), nil
 	}
 	if t.Kind() == reflect.Struct && isSDKPkg(d.cfg, t.PkgPath()) {
-		return fmt.Sprintf("validate%s(%s)", t.Name(), pathExpr), nil
+		return fmt.Sprintf("validate%s(%s)", typeName(t), pathExpr), nil
 	}
 	expr, err := tsPrimitiveValidator(d.cfg, t, pathExpr, pathLit)
 	if err != nil {
 		return "", err
 	}
-	if _, ok := d.aliasNames[t.Name()]; ok {
-		return fmt.Sprintf("(%s as %s)", expr, t.Name()), nil
+	if _, ok := d.aliasNames[typeName(t)]; ok {
+		return fmt.Sprintf("(%s as %s)", expr, typeName(t)), nil
 	}
 	return expr, nil
 }
@@ -1269,7 +1272,7 @@ func (d *docRegistry[C]) tsFieldValueValidatorSeen(t reflect.Type, pathExpr, pat
 // match those values are required variant payloads; other fields are common
 // metadata. Without enum values, all optional fields are treated as variants.
 func (d *docRegistry[C]) emitTSDiscriminator(b *strings.Builder, t reflect.Type) error {
-	name := t.Name()
+	name := typeName(t)
 	fmt.Fprintf(b, "export function validate%s(raw: ValidatorInput): %s {\n", name, name)
 	fmt.Fprintf(b, "  const obj = asObject(raw, %q);\n", name)
 
@@ -1284,12 +1287,12 @@ func (d *docRegistry[C]) emitTSDiscriminator(b *strings.Builder, t reflect.Type)
 		sf := f.field
 		if f.name == "kind" {
 			expr := "asString(obj[\"kind\"], \"" + name + ".kind\")"
-			if _, ok := d.aliasNames[sf.Type.Name()]; ok {
-				expr = "(" + expr + " as " + sf.Type.Name() + ")"
+			if _, ok := d.aliasNames[typeName(sf.Type)]; ok {
+				expr = "(" + expr + " as " + typeName(sf.Type) + ")"
 			}
 			kindExpr = expr
 			for _, a := range d.aliases {
-				if a.name == sf.Type.Name() {
+				if a.name == typeName(sf.Type) {
 					for _, c := range a.constants {
 						kinds = append(kinds, c.value)
 					}
@@ -1366,7 +1369,7 @@ func (d *docRegistry[C]) emitTSDiscriminator(b *strings.Builder, t reflect.Type)
 
 // emitTSValidator writes a validateXxx(raw: ValidatorInput): Xxx function for a struct.
 func (d *docRegistry[C]) emitTSValidator(b *strings.Builder, t reflect.Type) error {
-	name := t.Name()
+	name := typeName(t)
 	fmt.Fprintf(b, "export function validate%s(raw: ValidatorInput): %s {\n", name, name)
 	if special := lookupSpecial(d.cfg, t); special != nil && special.TSSource != "" {
 		if special.TSValidate == "" {
@@ -1413,7 +1416,7 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 	if err != nil {
 		return err
 	}
-	// Another SSE payload, such as a named slice or an apitime type, validates
+	// Another SSE payload, such as a named slice or an apidto time type, validates
 	// with a function of its own.
 	var roots []reflect.Type
 	for _, t := range sseRootTypes(d.cfg) {
@@ -1443,8 +1446,8 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 			return
 		}
 		seenTypes[t] = struct{}{}
-		if _, ok := d.aliasNames[t.Name()]; ok {
-			refTypes[t.Name()] = struct{}{}
+		if _, ok := d.aliasNames[typeName(t)]; ok {
+			refTypes[typeName(t)] = struct{}{}
 		}
 		if lookupSpecial(d.cfg, t) != nil {
 			return
@@ -1457,12 +1460,12 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 	}
 	for _, t := range roots {
 		if lookupSpecial(d.cfg, t) == nil {
-			refTypes[t.Name()] = struct{}{}
+			refTypes[typeName(t)] = struct{}{}
 		}
 		collectAliases(t)
 	}
 	for _, ks := range needed {
-		refTypes[ks.Type.Name()] = struct{}{}
+		refTypes[typeName(ks.Type)] = struct{}{}
 		if special := lookupSpecial(d.cfg, ks.Type); special != nil && special.TSSource != "" {
 			collectAliases(ks.Type)
 			continue
@@ -1478,7 +1481,7 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 	}
 	for _, special := range d.cfg.SpecialTypes {
 		if _, needed := seenTypes[special.Type]; needed && special.TSValidator != "" {
-			fmt.Fprintf(&b, "import { %s } from \"./custom.%s.gen\";\n", special.TSValidator, special.Type.Name())
+			fmt.Fprintf(&b, "import { %s } from \"./custom.%s.gen\";\n", special.TSValidator, typeName(special.Type))
 		}
 	}
 
@@ -1503,7 +1506,7 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 
 	var validators strings.Builder
 	for _, ks := range needed {
-		name := ks.Type.Name()
+		name := typeName(ks.Type)
 		validators.WriteString("\n")
 		_, isDiscriminated := discriminated[name]
 		special := lookupSpecial(d.cfg, ks.Type)
@@ -1518,16 +1521,16 @@ func (d *docRegistry[C]) generateTSValidate(outDir string, out *preparedOutput) 
 		}
 	}
 	for _, t := range roots {
-		expr, err := d.tsFieldValueValidator(t, "raw", t.Name(), true)
+		expr, err := d.tsFieldValueValidator(t, "raw", typeName(t), true)
 		if err != nil {
-			return fmt.Errorf("validate%s: %w", t.Name(), err)
+			return fmt.Errorf("validate%s: %w", typeName(t), err)
 		}
-		fmt.Fprintf(&validators, "\nexport function validate%s(raw: ValidatorInput): %s {\n  return %s;\n}\n", t.Name(), d.routeJSONType(t, false, TypeScript), expr)
+		fmt.Fprintf(&validators, "\nexport function validate%s(raw: ValidatorInput): %s {\n  return %s;\n}\n", typeName(t), d.routeJSONType(t, false, TypeScript), expr)
 	}
 	var code strings.Builder
-	if _, ok := seenTypes[apitimeType]; ok {
+	if _, ok := seenTypes[apidtoTimeType]; ok {
 		code.WriteString(`
-/** Reads Go apitime.Time seconds since the Unix epoch, rounded to the millisecond. */
+/** Reads Go apidto.Time seconds since the Unix epoch, rounded to the millisecond. */
 function asTime(v: ValidatorInput, path: string): Date {
   return new Date(Math.round(asNumber(v, path) * 1000));
 }
@@ -1658,7 +1661,7 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 	// A SpecialTypes entry without source maps to a TypeScript type.
 	addType := func(t reflect.Type) {
 		if special := lookupSpecial(d.cfg, t); special == nil || special.TSSource != "" {
-			types[t.Name()] = struct{}{}
+			types[typeName(t)] = struct{}{}
 		}
 	}
 	for i := range d.cfg.Routes {
@@ -1726,7 +1729,7 @@ func (d *docRegistry[C]) generateTS(outDir string, out *preparedOutput) error {
 		return err
 	}
 	if encodesTime {
-		b.WriteString(`/** Writes each Date as Go apitime.Time seconds since the Unix epoch. */
+		b.WriteString(`/** Writes each Date as Go apidto.Time seconds since the Unix epoch. */
 function encodeTime(this: unknown, key: string, value: unknown): unknown {
   const raw = (this as Record<string, unknown>)[key];
   return raw instanceof Date ? raw.getTime() / 1000 : value;
@@ -1871,12 +1874,12 @@ function randomID(): string {
 	return out.write(filepath.Join(outDir, "api.gen.ts"), b.String())
 }
 
-// reachesTime reports whether a JSON value of t may hold an apitime.Time.
+// reachesTime reports whether a JSON value of t may hold an apidto.Time.
 func (d *docRegistry[C]) reachesTime(t reflect.Type) (bool, error) {
 	seen := map[reflect.Type]struct{}{}
 	var walk func(reflect.Type) (bool, error)
 	walk = func(t reflect.Type) (bool, error) {
-		if t == apitimeType {
+		if t == apidtoTimeType {
 			return true, nil
 		}
 		if _, ok := seen[t]; ok || lookupSpecial(d.cfg, t) != nil || base64Bytes(t) {
@@ -1949,8 +1952,8 @@ func (d *docRegistry[C]) goTypeToKotlinValue(t reflect.Type, nullable bool) (str
 	}
 
 	// Named string aliases (Harness, EventKind).
-	if _, ok := d.aliasNames[t.Name()]; ok {
-		return t.Name(), nil
+	if _, ok := d.aliasNames[typeName(t)]; ok {
+		return typeName(t), nil
 	}
 
 	switch t.Kind() {
@@ -1968,7 +1971,7 @@ func (d *docRegistry[C]) goTypeToKotlinValue(t reflect.Type, nullable bool) (str
 		return "Boolean", nil
 	case reflect.Slice:
 		if isSDKPkg(d.cfg, t.PkgPath()) {
-			return t.Name(), nil // Named slice.
+			return typeName(t), nil // Named slice.
 		}
 		e, err := d.goTypeToKotlinValue(t.Elem(), true)
 		if err != nil {
@@ -1977,7 +1980,7 @@ func (d *docRegistry[C]) goTypeToKotlinValue(t reflect.Type, nullable bool) (str
 		return "List<" + e + ">", nil
 	case reflect.Map:
 		if isSDKPkg(d.cfg, t.PkgPath()) {
-			return t.Name(), nil
+			return typeName(t), nil
 		}
 		k, err := d.goTypeToKotlin(t.Key())
 		if err != nil {
@@ -1989,7 +1992,7 @@ func (d *docRegistry[C]) goTypeToKotlinValue(t reflect.Type, nullable bool) (str
 		}
 		return "Map<" + k + ", " + v + ">", nil
 	case reflect.Struct:
-		return t.Name(), nil
+		return typeName(t), nil
 	default:
 		return "", fmt.Errorf("goTypeToKotlin: unhandled kind %s for %s", t.Kind(), t)
 	}
@@ -2009,7 +2012,7 @@ func (d *docRegistry[C]) parseStructFields(t reflect.Type, query bool) (kotlinFi
 		jsonName := f.name
 		ktType, err := d.goTypeToKotlin(sf.Type)
 		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", t.Name(), jsonName, err)
+			return nil, fmt.Errorf("%s.%s: %w", typeName(t), jsonName, err)
 		}
 		optional, presence := f.optional, f.optional && f.nullable
 		if query {
@@ -2042,7 +2045,7 @@ func (d *docRegistry[C]) parseStructFields(t reflect.Type, query bool) (kotlinFi
 			optional:   optional,
 			presence:   presence,
 			serialName: sn,
-			doc:        d.fieldDoc[f.owner.Name()][sf.Name],
+			doc:        d.fieldDoc[typeName(f.owner)][sf.Name],
 		})
 	}
 	return fields, nil
@@ -2054,14 +2057,14 @@ func (d *docRegistry[C]) emitKotlinStruct(b *strings.Builder, t reflect.Type) er
 }
 
 func (d *docRegistry[C]) emitKotlinStructVariant(b *strings.Builder, t reflect.Type, query bool) error {
-	if doc := d.typeDoc[t.Name()]; doc != "" {
+	if doc := d.typeDoc[typeName(t)]; doc != "" {
 		b.WriteString(formatBlockDoc(doc, ""))
 	}
 	fields, err := d.parseStructFields(t, query)
 	if err != nil {
 		return err
 	}
-	name := t.Name()
+	name := typeName(t)
 	if query {
 		name += "Query"
 	}
@@ -2160,9 +2163,9 @@ object ByteStringSerializer : KSerializer<ByteArray> {
 }
 
 `)
-	b.WriteString(`/** Encodes Go apitime.Time as seconds since the Unix epoch, rounded half away from zero to the millisecond. */
+	b.WriteString(`/** Encodes Go apidto.Time as seconds since the Unix epoch, rounded half away from zero to the millisecond. */
 object InstantSerializer : KSerializer<Instant> {
-    override val descriptor = PrimitiveSerialDescriptor("apitime.Time", PrimitiveKind.DOUBLE)
+    override val descriptor = PrimitiveSerialDescriptor("apidto.Time", PrimitiveKind.DOUBLE)
     override fun serialize(encoder: Encoder, value: Instant) {
         // nanosecondsOfSecond is never negative, so ms is the floor.
         val ms = value.epochSeconds * 1000 + value.nanosecondsOfSecond / 1_000_000
@@ -2174,9 +2177,9 @@ object InstantSerializer : KSerializer<Instant> {
     override fun deserialize(decoder: Decoder): Instant = Instant.fromEpochMilliseconds(decodeMillis(decoder))
 }
 
-/** Encodes Go apitime.Duration as seconds, rounded half away from zero to the millisecond. */
+/** Encodes Go apidto.Duration as seconds, rounded half away from zero to the millisecond. */
 object DurationSerializer : KSerializer<Duration> {
-    override val descriptor = PrimitiveSerialDescriptor("apitime.Duration", PrimitiveKind.DOUBLE)
+    override val descriptor = PrimitiveSerialDescriptor("apidto.Duration", PrimitiveKind.DOUBLE)
     override fun serialize(encoder: Encoder, value: Duration) {
         // Beyond the Long range of nanoseconds, a Duration holds whole milliseconds.
         val ns = value.inWholeNanoseconds
@@ -2187,13 +2190,13 @@ object DurationSerializer : KSerializer<Duration> {
     override fun deserialize(decoder: Decoder): Duration = decodeMillis(decoder).milliseconds
 }
 
-/** Writes ms as the shortest decimal number of seconds, as Go apitime does. */
+/** Writes ms as the shortest decimal number of seconds, as Go apidto does. */
 private fun encodeMillis(encoder: Encoder, ms: Long) {
     if (encoder is JsonEncoder) encoder.encodeJsonElement(JsonUnquotedLiteral(java.math.BigDecimal.valueOf(ms, 3).stripTrailingZeros().toPlainString()))
     else encoder.encodeDouble(ms / 1000.0)
 }
 
-/** Reads exact seconds as milliseconds, rounded half away from zero, and null as zero, as Go apitime does. */
+/** Reads exact seconds as milliseconds, rounded half away from zero, and null as zero, as Go apidto does. */
 private fun decodeMillis(decoder: Decoder): Long {
     val text = if (decoder is JsonDecoder) {
         val v = decoder.decodeJsonElement().jsonPrimitive
@@ -2255,21 +2258,21 @@ private fun decodeMillis(decoder: Decoder): Long {
 	}
 	for _, ns := range containers {
 		if base64Bytes(ns) {
-			fmt.Fprintf(&b, "\ntypealias %s = ByteArray\n", ns.Name())
+			fmt.Fprintf(&b, "\ntypealias %s = ByteArray\n", typeName(ns))
 			continue
 		}
 		ktElem, err := d.goTypeToKotlinValue(ns.Elem(), true)
 		if err != nil {
-			return fmt.Errorf("%s: %w", ns.Name(), err)
+			return fmt.Errorf("%s: %w", typeName(ns), err)
 		}
 		if ns.Kind() == reflect.Map {
 			key, err := d.goTypeToKotlin(ns.Key())
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(&b, "\ntypealias %s = Map<%s, %s>\n", ns.Name(), key, ktElem)
+			fmt.Fprintf(&b, "\ntypealias %s = Map<%s, %s>\n", typeName(ns), key, ktElem)
 		} else {
-			fmt.Fprintf(&b, "\ntypealias %s = List<%s>\n", ns.Name(), ktElem)
+			fmt.Fprintf(&b, "\ntypealias %s = List<%s>\n", typeName(ns), ktElem)
 		}
 	}
 
@@ -2411,7 +2414,7 @@ func (d *docRegistry[C]) generateMarkdownDoc(path string, out *preparedOutput) e
 	for _, t := range types {
 		if t.Kind() == reflect.Slice || t.Kind() == reflect.Map {
 			if base64Bytes(t) {
-				fmt.Fprintf(&b, "\n### %s\n\n`type %s = base64 string`\n", t.Name(), t.Name())
+				fmt.Fprintf(&b, "\n### %s\n\n`type %s = base64 string`\n", typeName(t), typeName(t))
 				continue
 			}
 			elem, err := goTypeToDoc(d.cfg, t.Elem())
@@ -2429,7 +2432,7 @@ func (d *docRegistry[C]) generateMarkdownDoc(path string, out *preparedOutput) e
 				}
 				typ = "Record<" + key + ", " + elem + ">"
 			}
-			fmt.Fprintf(&b, "\n### %s\n\n`type %s = %s`\n", t.Name(), t.Name(), typ)
+			fmt.Fprintf(&b, "\n### %s\n\n`type %s = %s`\n", typeName(t), typeName(t), typ)
 			continue
 		}
 		if t.Kind() != reflect.Struct {
@@ -2539,8 +2542,8 @@ func markdownCellText(texts []comment.Text) string {
 }
 
 func (d *docRegistry[C]) writeDocType(b *strings.Builder, t reflect.Type) error {
-	fmt.Fprintf(b, "\n### %s\n\n", t.Name())
-	if typeDoc := d.typeDoc[t.Name()]; typeDoc != "" {
+	fmt.Fprintf(b, "\n### %s\n\n", typeName(t))
+	if typeDoc := d.typeDoc[typeName(t)]; typeDoc != "" {
 		fmt.Fprintf(b, "%s\n\n", typeDoc)
 	}
 	b.WriteString("| Field | Type | Description | Required |\n")
@@ -2552,22 +2555,22 @@ func (d *docRegistry[C]) writeDocType(b *strings.Builder, t reflect.Type) error 
 	for _, f := range fields {
 		sf := f.field
 		jsonName := f.name
-		typeName, err := goTypeToDocValue(d.cfg, sf.Type, f.nullable)
+		docType, err := goTypeToDocValue(d.cfg, sf.Type, f.nullable)
 		if err != nil {
-			return fmt.Errorf("%s.%s: %w", t.Name(), jsonName, err)
+			return fmt.Errorf("%s.%s: %w", typeName(t), jsonName, err)
 		}
 		req := "yes"
 		if f.optional {
 			req = ""
 		}
-		fieldDoc := markdownCell(d.fieldDoc[f.owner.Name()][sf.Name])
+		fieldDoc := markdownCell(d.fieldDoc[typeName(f.owner)][sf.Name])
 		if name := sf.Tag.Get("query"); name != "" && name != "-" {
 			if fieldDoc != "" {
 				fieldDoc += "<br>"
 			}
 			fieldDoc += "Query parameter: `" + name + "`."
 		}
-		fmt.Fprintf(b, "| `%s` | `%s` | %s | %s |\n", jsonName, strings.ReplaceAll(typeName, "|", "\\|"), fieldDoc, req)
+		fmt.Fprintf(b, "| `%s` | `%s` | %s | %s |\n", jsonName, strings.ReplaceAll(docType, "|", "\\|"), fieldDoc, req)
 	}
 	return nil
 }
@@ -2595,8 +2598,8 @@ func (d *docRegistry[C]) goTypeToSwiftValue(t reflect.Type, nullable bool) (stri
 		return "Data", nil
 	}
 
-	if _, ok := d.aliasNames[t.Name()]; ok {
-		return t.Name(), nil
+	if _, ok := d.aliasNames[typeName(t)]; ok {
+		return typeName(t), nil
 	}
 	switch t.Kind() {
 	case reflect.String:
@@ -2611,7 +2614,7 @@ func (d *docRegistry[C]) goTypeToSwiftValue(t reflect.Type, nullable bool) (stri
 		return "Bool", nil
 	case reflect.Slice:
 		if isSDKPkg(d.cfg, t.PkgPath()) {
-			return t.Name(), nil // Named slice.
+			return typeName(t), nil // Named slice.
 		}
 		e, err := d.goTypeToSwiftValue(t.Elem(), true)
 		if err != nil {
@@ -2623,7 +2626,7 @@ func (d *docRegistry[C]) goTypeToSwiftValue(t reflect.Type, nullable bool) (stri
 			return "", fmt.Errorf("generated Swift JSON maps require string keys: %s", t)
 		}
 		if isSDKPkg(d.cfg, t.PkgPath()) {
-			return t.Name(), nil
+			return typeName(t), nil
 		}
 		k, err := d.goTypeToSwift(t.Key())
 		if err != nil {
@@ -2638,7 +2641,7 @@ func (d *docRegistry[C]) goTypeToSwiftValue(t reflect.Type, nullable bool) (stri
 		}
 		return "[" + k + ": " + v + "]", nil
 	case reflect.Struct:
-		return t.Name(), nil
+		return typeName(t), nil
 	default:
 		return "", fmt.Errorf("goTypeToSwift: unhandled kind %s for %s", t.Kind(), t)
 	}
@@ -2650,10 +2653,10 @@ func (d *docRegistry[C]) emitSwiftStruct(b *strings.Builder, t reflect.Type) err
 }
 
 func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Type, query bool) error {
-	if doc := d.typeDoc[t.Name()]; doc != "" {
+	if doc := d.typeDoc[typeName(t)]; doc != "" {
 		b.WriteString(formatSwiftDoc(doc, ""))
 	}
-	name := t.Name()
+	name := typeName(t)
 	if query {
 		name += "Query"
 	}
@@ -2712,7 +2715,7 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 			codingKeys = append(codingKeys, fmt.Sprintf("        case %s = %q\n", swiftEscapeIdent(rawSwiftName), jsonName))
 		}
 
-		if fdocs, ok := d.fieldDoc[f.owner.Name()]; ok {
+		if fdocs, ok := d.fieldDoc[typeName(f.owner)]; ok {
 			if fdoc := fdocs[sf.Name]; fdoc != "" {
 				b.WriteString(formatSwiftDoc(fdoc, "    "))
 			}
@@ -2816,7 +2819,7 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 // swiftTimeWire returns how a Swift value of t converts each Date, or nil when
 // it holds none outside a struct, whose own coding methods convert it.
 func (d *docRegistry[C]) swiftTimeWire(t reflect.Type) *swiftWire {
-	if t == apitimeType {
+	if t == apidtoTimeType {
 		return &swiftWire{
 			typ:    "Double",
 			decode: func(x string) string { return "Date(apiSeconds: " + x + ")" },
@@ -2866,7 +2869,7 @@ func (d *docRegistry[C]) swiftTimeWire(t reflect.Type) *swiftWire {
 func (d *docRegistry[C]) writeSwiftTypes(outDir string, out *preparedOutput) error {
 	var b strings.Builder
 	b.WriteString("// Code generated by apisdkgen. DO NOT EDIT.\nimport Foundation\n\n")
-	b.WriteString(`// Go apitime.Time is seconds since the Unix epoch, rounded to the millisecond,
+	b.WriteString(`// Go apidto.Time is seconds since the Unix epoch, rounded to the millisecond,
 // whatever the date strategy of the JSONDecoder or JSONEncoder.
 extension Date {
     init(apiSeconds: Double) { self.init(timeIntervalSince1970: (apiSeconds * 1000).rounded() / 1000) }
@@ -2975,16 +2978,16 @@ public enum JSONValue: Codable, Equatable {
 	}
 	for _, ns := range containers {
 		b.WriteString("\n")
-		if doc := d.typeDoc[ns.Name()]; doc != "" {
+		if doc := d.typeDoc[typeName(ns)]; doc != "" {
 			b.WriteString(formatSwiftDoc(doc, ""))
 		}
 		if base64Bytes(ns) {
-			fmt.Fprintf(&b, "public typealias %s = Data\n", ns.Name())
+			fmt.Fprintf(&b, "public typealias %s = Data\n", typeName(ns))
 			continue
 		}
 		swElem, err := d.goTypeToSwiftValue(ns.Elem(), true)
 		if err != nil {
-			return fmt.Errorf("%s: %w", ns.Name(), err)
+			return fmt.Errorf("%s: %w", typeName(ns), err)
 		}
 		if ns.Kind() == reflect.Map {
 			if ns.Key().Kind() != reflect.String {
@@ -2997,9 +3000,9 @@ public enum JSONValue: Codable, Equatable {
 			if key != "String" {
 				return fmt.Errorf("generated Swift JSON maps require string keys: %s maps to %s", ns, key)
 			}
-			fmt.Fprintf(&b, "public typealias %s = [%s: %s]\n", ns.Name(), key, swElem)
+			fmt.Fprintf(&b, "public typealias %s = [%s: %s]\n", typeName(ns), key, swElem)
 		} else {
-			fmt.Fprintf(&b, "public typealias %s = [%s]\n", ns.Name(), swElem)
+			fmt.Fprintf(&b, "public typealias %s = [%s]\n", typeName(ns), swElem)
 		}
 	}
 
@@ -3062,13 +3065,13 @@ func (d *docRegistry[C]) definitions(types []reflect.Type) (map[string]*jsonSche
 		case t.Kind() == reflect.Slice:
 			items, err := d.schema(t.Elem(), true)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", t.Name(), err)
+				return nil, fmt.Errorf("%s: %w", typeName(t), err)
 			}
 			s = &jsonSchema{Type: "array", Items: items}
 		case t.Kind() == reflect.Map:
 			var err error
 			if s, err = d.mapSchema(t); err != nil {
-				return nil, fmt.Errorf("%s: %w", t.Name(), err)
+				return nil, fmt.Errorf("%s: %w", typeName(t), err)
 			}
 		case t.Kind() == reflect.Struct:
 			var err error
@@ -3076,7 +3079,7 @@ func (d *docRegistry[C]) definitions(types []reflect.Type) (map[string]*jsonSche
 				return nil, err
 			}
 		case t.Kind() == reflect.String:
-			if _, ok := schemas[t.Name()]; ok {
+			if _, ok := schemas[typeName(t)]; ok {
 				continue
 			}
 			s = &jsonSchema{Type: "string"}
@@ -3085,9 +3088,9 @@ func (d *docRegistry[C]) definitions(types []reflect.Type) (map[string]*jsonSche
 			continue
 		}
 		if s.Description == "" {
-			s.Description = d.typeDoc[t.Name()]
+			s.Description = d.typeDoc[typeName(t)]
 		}
-		schemas[t.Name()] = s
+		schemas[typeName(t)] = s
 	}
 	return schemas, nil
 }
@@ -3117,12 +3120,12 @@ func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, err
 		return s.orNull(), nil
 	}
 	nullable = nullable && d.storage == ""
-	if t == apitimeType || t == apitimeDurationType {
+	if t == apidtoTimeType || t == apidtoDurationType {
 		s := &jsonSchema{Type: "number", Description: "Seconds, with millisecond precision."}
-		if t == apitimeType {
+		if t == apidtoTimeType {
 			s.Description = "Seconds since the Unix epoch, with millisecond precision."
 		}
-		// The method of an apitime type reads JSON null as zero; TOML has no
+		// The method of an apidto time type reads JSON null as zero; TOML has no
 		// null.
 		if d.storage == apispec.JSON {
 			s = s.orNull()
@@ -3152,7 +3155,7 @@ func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, err
 	if t.Name() != "" && isSDKPkg(d.cfg, t.PkgPath()) {
 		switch t.Kind() {
 		case reflect.Slice, reflect.Map, reflect.String, reflect.Struct:
-			return &jsonSchema{Ref: d.schemaRef(t.Name())}, nil
+			return &jsonSchema{Ref: d.schemaRef(typeName(t))}, nil
 		default:
 			// Named scalars are described inline by their kind.
 		}
@@ -3253,16 +3256,16 @@ func (d *docRegistry[C]) structSchema(t reflect.Type) (*jsonSchema, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &jsonSchema{Type: "object", Description: d.typeDoc[t.Name()]}
+	s := &jsonSchema{Type: "object", Description: d.typeDoc[typeName(t)]}
 	for _, f := range fields {
 		prop, err := d.schema(f.field.Type, f.nullable)
 		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", t.Name(), f.name, err)
+			return nil, fmt.Errorf("%s.%s: %w", typeName(t), f.name, err)
 		}
 		if s.Properties == nil {
 			s.Properties = map[string]*jsonSchema{}
 		}
-		s.Properties[f.name] = prop.withDescription(d.fieldDoc[f.owner.Name()][f.field.Name])
+		s.Properties[f.name] = prop.withDescription(d.fieldDoc[typeName(f.owner)][f.field.Name])
 		if !f.optional {
 			s.Required = append(s.Required, f.name)
 		}
@@ -3273,7 +3276,7 @@ func (d *docRegistry[C]) structSchema(t reflect.Type) (*jsonSchema, error) {
 // routeJSONType names the type of a JSON document root in lang: t, or with
 // array, a JSON array of t. Only a root that encodes as null is nullable.
 func (d *docRegistry[C]) routeJSONType(t reflect.Type, array bool, lang Language) string {
-	name := t.Name()
+	name := typeName(t)
 	special := lookupSpecial(d.cfg, t)
 	if special != nil {
 		switch lang {
@@ -3386,13 +3389,13 @@ func (d *docRegistry[C]) validateSDKTypes(out outputPaths) error {
 }
 
 // kotlinRootSerializer explicitly selects the serializer of a root holding
-// Go base64 bytes or an apitime type outside a struct, including nested
+// Go base64 bytes or an apidto time type outside a struct, including nested
 // containers: the file serializers of Types.kt do not apply to ApiClient.kt.
 func (d *docRegistry[C]) kotlinRootSerializer(t reflect.Type) (string, bool) {
 	switch t {
-	case apitimeType:
+	case apidtoTimeType:
 		return "InstantSerializer", true
-	case apitimeDurationType:
+	case apidtoDurationType:
 		return "DurationSerializer", true
 	}
 	if lookupSpecial(d.cfg, t) != nil {
@@ -3431,7 +3434,7 @@ func (d *docRegistry[C]) kotlinDecode(t reflect.Type, x string) string {
 	if serializer, ok := d.kotlinRootSerializer(t); ok {
 		return "json.decodeFromString(" + serializer + ", " + x + ")"
 	}
-	return "json.decodeFromString<" + t.Name() + ">(" + x + ")"
+	return "json.decodeFromString<" + typeName(t) + ">(" + x + ")"
 }
 
 // schemaFields returns the fields of struct t that the storage format reads,
@@ -3521,6 +3524,103 @@ func (d *docRegistry[C]) encodesEmpty(t reflect.Type) (bool, error) {
 		return false, err
 	}
 	return !slices.ContainsFunc(fields, func(f schemaField) bool { return !f.optional }), nil
+}
+
+// addAPIDTODocs records the documentation of each apidto type among types,
+// which the SDKs declare, replacing that of a same-named type of the source
+// directory.
+func (d *docRegistry[C]) addAPIDTODocs(fset *token.FileSet, types []reflect.Type) error {
+	f, err := parser.ParseFile(fset, "apidto/error.go", apidtoErrorSource, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	dto := &docRegistry[C]{typeDoc: map[string]string{}, typeFile: map[string]string{}, fieldDoc: map[string]map[string]string{}}
+	dto.addTypeDecls(fset, f, map[string]struct{}{})
+	for _, t := range types {
+		if t.PkgPath() != apidtoPkgPath {
+			continue
+		}
+		n := typeName(t)
+		d.typeDoc[n], d.typeFile[n], d.fieldDoc[n] = dto.typeDoc[n], dto.typeFile[n], dto.fieldDoc[n]
+	}
+	return nil
+}
+
+// addTypeDecls records the documentation and source file of the struct,
+// string, slice, and map types that file declares, and adds the name of each
+// string type to stringAliases.
+func (d *docRegistry[C]) addTypeDecls(fset *token.FileSet, file *ast.File, stringAliases map[string]struct{}) {
+	for _, decl := range file.Decls {
+		genDecl, ok := decl.(*ast.GenDecl)
+		if !ok || genDecl.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			typeSpec, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			switch t := ast.Unparen(typeSpec.Type).(type) {
+			case *ast.StructType:
+				var doc string
+				if typeSpec.Doc != nil {
+					doc = typeSpec.Doc.Text()
+				} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
+					doc = genDecl.Doc.Text()
+				}
+				fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
+				d.typeFile[typeSpec.Name.Name] = fn
+				if doc = strings.TrimSpace(doc); doc != "" {
+					d.typeDoc[typeSpec.Name.Name] = doc
+				}
+				fieldDocs := map[string]string{}
+				for _, field := range t.Fields.List {
+					var fdoc string
+					if field.Doc != nil {
+						fdoc = strings.TrimSpace(field.Doc.Text())
+					} else if field.Comment != nil {
+						fdoc = strings.TrimSpace(field.Comment.Text())
+					}
+					if fdoc != "" {
+						for _, name := range field.Names {
+							fieldDocs[name.Name] = fdoc
+						}
+					}
+				}
+				if len(fieldDocs) > 0 {
+					d.fieldDoc[typeSpec.Name.Name] = fieldDocs
+				}
+			case *ast.Ident:
+				if t.Name == "string" {
+					fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
+					stringAliases[typeSpec.Name.Name] = struct{}{}
+					d.typeFile[typeSpec.Name.Name] = fn
+					var doc string
+					if typeSpec.Doc != nil {
+						doc = typeSpec.Doc.Text()
+					} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
+						doc = genDecl.Doc.Text()
+					}
+					if doc = strings.TrimSpace(doc); doc != "" {
+						d.typeDoc[typeSpec.Name.Name] = doc
+					}
+				}
+			case *ast.ArrayType, *ast.MapType:
+				// Named slice type.
+				fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
+				d.typeFile[typeSpec.Name.Name] = fn
+				var doc string
+				if typeSpec.Doc != nil {
+					doc = typeSpec.Doc.Text()
+				} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
+					doc = genDecl.Doc.Text()
+				}
+				if doc = strings.TrimSpace(doc); doc != "" {
+					d.typeDoc[typeSpec.Name.Name] = doc
+				}
+			}
+		}
+	}
 }
 
 // admitsNull reports whether the target types of special hold any JSON value,
@@ -3736,7 +3836,7 @@ type swiftField struct {
 	wire *swiftWire
 }
 
-// swiftWire is how a Swift value holding a Date reads and writes apitime.Time
+// swiftWire is how a Swift value holding a Date reads and writes apidto.Time
 // seconds: typ is its type with Double for each Date, and decode and encode
 // convert an expression between them.
 type swiftWire struct {

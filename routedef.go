@@ -287,13 +287,13 @@ func (w *routeQueryWriter[C]) tsQueryType() string {
 }
 
 // writeTSQuery emits the common scalar query encoder for JSON and SSE methods.
-// A Date is apitime.Time seconds since the Unix epoch.
+// A Date is apidto.Time seconds since the Unix epoch.
 func (w *routeQueryWriter[C]) writeTSQuery() {
 	w.b.WriteString("      const search = new URLSearchParams();\n")
 	for _, f := range w.fields {
 		value := "query[" + fmt.Sprintf("%q", f.jsonName) + "]"
 		text := "String(" + value + ")"
-		if t := f.field.Type; t == apitimeType || t.Kind() == reflect.Pointer && t.Elem() == apitimeType {
+		if t := f.field.Type; t == apidtoTimeType || t.Kind() == reflect.Pointer && t.Elem() == apidtoTimeType {
 			text = "String(" + value + ".getTime() / 1000)"
 		}
 		fmt.Fprintf(w.b, "      if (%s !== undefined && %s !== null) search.set(%q, %s);\n", value, value, f.name, text)
@@ -603,7 +603,7 @@ type queryField struct {
 	optional bool         // A client may leave the parameter out.
 }
 
-// tsDecoders writes the api.gen.ts functions that replace the apitime.Time
+// tsDecoders writes the api.gen.ts functions that replace the apidto.Time
 // seconds of a parsed JSON response with Date objects, in place. Each function
 // passes through a value of another shape, such as null.
 type tsDecoders[C ~string] struct {
@@ -615,7 +615,7 @@ type tsDecoders[C ~string] struct {
 }
 
 // root returns the decoder expression of a response of t, a JSON array of t
-// with array, or "" when it holds no apitime.Time.
+// with array, or "" when it holds no apidto.Time.
 func (w *tsDecoders[C]) root(t reflect.Type, array bool) (string, error) {
 	expr, err := w.expr(t)
 	if err != nil || expr == "" || !array {
@@ -626,12 +626,12 @@ func (w *tsDecoders[C]) root(t reflect.Type, array bool) (string, error) {
 }
 
 // expr returns a function expression decoding a JSON value of t, or "" when t
-// holds no apitime.Time.
+// holds no apidto.Time.
 func (w *tsDecoders[C]) expr(t reflect.Type) (string, error) {
 	if ok, err := w.d.reachesTime(t); err != nil || !ok {
 		return "", err
 	}
-	if t == apitimeType {
+	if t == apidtoTimeType {
 		w.helpers["decodeTime"] = struct{}{}
 		return "decodeTime", nil
 	}
@@ -654,7 +654,7 @@ func (w *tsDecoders[C]) expr(t reflect.Type) (string, error) {
 		if !slices.Contains(w.structs, t) {
 			w.structs = append(w.structs, t)
 		}
-		return "decode" + t.Name(), nil
+		return "decode" + typeName(t), nil
 	}
 }
 
@@ -681,10 +681,10 @@ func (w *tsDecoders[C]) write(b *strings.Builder) error {
 			}
 		}
 		w.helpers["decodeObject"] = struct{}{}
-		fmt.Fprintf(&fns, "function decode%s(v: unknown): unknown {\n  return decodeObject(v, [%s]);\n}\n\n", t.Name(), strings.Join(entries, ", "))
+		fmt.Fprintf(&fns, "function decode%s(v: unknown): unknown {\n  return decodeObject(v, [%s]);\n}\n\n", typeName(t), strings.Join(entries, ", "))
 	}
 	if _, ok := w.helpers["decodeTime"]; ok {
-		b.WriteString(`/** Replaces Go apitime.Time seconds since the Unix epoch with a Date, rounded to the millisecond. */
+		b.WriteString(`/** Replaces Go apidto.Time seconds since the Unix epoch with a Date, rounded to the millisecond. */
 function decodeTime(v: unknown): unknown {
   return typeof v === "number" ? new Date(Math.round(v * 1000)) : v;
 }

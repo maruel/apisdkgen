@@ -28,8 +28,16 @@ fun main(args: Array<String>) = runBlocking {
             client.rateLimited()
             error("rate limit was not rejected")
         } catch (e: ApiException) {
-            check(e.statusCode == 429 && e.code == "UNKNOWN" && e.message == "rate limit exceeded\n" && e.retryAfter == "7")
+            check(e.statusCode == 429 && e.code == testGeneratedErrorCode.Other("UNKNOWN") && e.message == "rate limit exceeded\n" && e.retryAfter == "7")
         }
+        try {
+            client.failed()
+            error("error response was not rejected")
+        } catch (e: ApiException) {
+            check(e.statusCode == 400 && e.code == testGeneratedErrorCode.BadRequest && e.message == "bad item" && e.details?.get("id") == kotlinx.serialization.json.JsonPrimitive("x") && e.retryAfter == null)
+        }
+        val body: ErrorResponse = ErrorResponse(error = ErrorDetails(code = testGeneratedErrorCode.BadRequest, message = ""))
+        check(body.details == null)
         check(client.events(query).first().kind == "listed")
         check(client.eventsReconnecting(query).first().kind == "listed")
         check(client.namedEvents(query).first().kind == "listed")

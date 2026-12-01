@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maruel/apisdkgen/apidto"
 	"github.com/maruel/apisdkgen/apispec"
-	"github.com/maruel/apisdkgen/apitime"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -115,8 +115,8 @@ type testStoredRow struct {
 	ByState map[testStoredState]int `json:"byState"`
 	ByID    map[int64]string        `json:"byID"`
 	Value   testStoredValue         `json:"value"`
-	Seen    apitime.Time            `json:"seen"`
-	Spent   *apitime.Duration       `json:"spent"`
+	Seen    apidto.Time             `json:"seen"`
+	Spent   *apidto.Duration        `json:"spent"`
 	Raw     json.RawMessage         `json:"raw"`
 	Code    testStoredCode          `json:"code"`
 	Octets  []testStoredOctet       `json:"octets"`
@@ -151,8 +151,8 @@ type testTOMLFile struct {
 	Verbose bool
 	Ports   map[uint16]string `toml:"ports"`
 	Weight  float32           `toml:"weight"`
-	Seen    apitime.Time      `toml:"seen"`
-	Spent   *apitime.Duration `toml:"spent"`
+	Seen    apidto.Time       `toml:"seen"`
+	Spent   *apidto.Duration  `toml:"spent"`
 }
 
 // testStorageSource documents the fixtures like a consumer's data package.
@@ -205,7 +205,7 @@ func TestStorageSchema(t *testing.T) {
 					Labels: map[string]string{"d": "e"}, Blob: []byte("f"), At: 2, Items: testStoredItems{{Count: 3}}, Extra: []any{nil},
 					Index: 4, Small: -5, Ratio: 0.5, Hash: [2]byte{6, 7}, ByState: map[testStoredState]int{"done": 8}, ByID: map[int64]string{-9: "g"}, Value: testStoredText("h"),
 					Raw: json.RawMessage(`{"m":[null]}`), Code: -10, Octets: []testStoredOctet{11},
-					Seen: apitime.UnixMilli(1700000000123), Spent: new(apitime.Milliseconds(-1500)),
+					Seen: apidto.UnixMilli(1700000000123), Spent: new(apidto.Milliseconds(-1500)),
 				}
 				row.Parent = &testStoredRow{Name: "parent", State: "active"}
 				schema := generateStorage(t, schemaPath(t, t.TempDir(), testStorageSource), spec)
@@ -250,10 +250,10 @@ func TestStorageSchema(t *testing.T) {
 					testTOMLLog: testTOMLLog{Level: "shadowed", Debug: true}, Path: "a",
 					Level: 1, Server: testTOMLServer{HTTP: "b"}, Backup: &testTOMLServer{HTTP: "c"}, Mirror: testTOMLServer{HTTP: "d"},
 					Mode: "active", Hosts: []string{"e"}, Limits: map[string]int64{"f": 2}, Timeout: 3, Secret: "g", Verbose: true,
-					Ports: map[uint16]string{80: "h"}, Weight: 0.5, Seen: apitime.UnixMilli(1700000000123), Spent: new(apitime.Milliseconds(-1500)),
+					Ports: map[uint16]string{80: "h"}, Weight: 0.5, Seen: apidto.UnixMilli(1700000000123), Spent: new(apidto.Milliseconds(-1500)),
 				}
 				schema := generateStorage(t, schemaPath(t, t.TempDir(), testStorageSource), asTOML(reflect.TypeFor[testTOMLFile]()))
-				// The marshaler interface writes each apitime value as a number.
+				// The marshaler interface writes each apidto time as a number.
 				var b strings.Builder
 				if err := toml.NewEncoder(&b).EnableMarshalerInterface().Encode(file); err != nil {
 					t.Fatal(err)
@@ -279,7 +279,7 @@ func TestStorageSchema(t *testing.T) {
 				if err := validate(map[string]any{"seen": int64(30)}); err != nil {
 					t.Fatal(err)
 				}
-				if err := toml.Unmarshal([]byte("seen = 30"), &read); err != nil || read.Seen != apitime.UnixMilli(30000) {
+				if err := toml.Unmarshal([]byte("seen = 30"), &read); err != nil || read.Seen != apidto.UnixMilli(30000) {
 					t.Fatalf("Unmarshal(seen = 30) = %d, %v; want 30 s", read.Seen.UnixMilli(), err)
 				}
 				if err := validate(map[string]any{"seen": "30"}); err == nil {
@@ -336,13 +336,13 @@ func TestStorageSchema(t *testing.T) {
 						D time.Duration `json:"d"`
 					}
 					return reflect.TypeFor[T]()
-				}()), "T.D: time.Duration has no storage form; store apitime.Duration"},
+				}()), "T.D: time.Duration has no storage form; store apidto.Duration"},
 				{"TOML duration", asTOML(func() reflect.Type {
 					type T struct {
 						D time.Duration `toml:"d"`
 					}
 					return reflect.TypeFor[T]()
-				}()), "T.D: time.Duration has no storage form; store apitime.Duration"},
+				}()), "T.D: time.Duration has no storage form; store apidto.Duration"},
 				{"unexported embedded pointer", asJSON(reflect.TypeFor[testStoredRef]()),
 					"apisdkgen.testStoredRef.testStoredBase: encoding/json/v2 cannot allocate an unexported embedded pointer to read its fields; embed it by value or export it"},
 				{"embedded fallback", asJSON(func() reflect.Type {
@@ -356,16 +356,16 @@ func TestStorageSchema(t *testing.T) {
 				{"TOML byte slice", asTOML(reflect.TypeFor[testStoredItemBytes]()), "testStoredItemBytes.Data: byte slice []uint8 has no TOML form; give it a JSONSchema in SpecialTypes"},
 				{"time map key", asJSON(func() reflect.Type {
 					type T struct {
-						M map[apitime.Time]int `json:"m"`
+						M map[apidto.Time]int `json:"m"`
 					}
 					return reflect.TypeFor[T]()
-				}()), "T.M: map[apitime.Time]int: apitime.Time is not a map key"},
+				}()), "T.M: map[apidto.Time]int: apidto.Time is not a map key"},
 				{"TOML duration map key", asTOML(func() reflect.Type {
 					type T struct {
-						M map[apitime.Duration]int `toml:"m"`
+						M map[apidto.Duration]int `toml:"m"`
 					}
 					return reflect.TypeFor[T]()
-				}()), "T.M: map[apitime.Duration]int: apitime.Duration is not a map key"},
+				}()), "T.M: map[apidto.Duration]int: apidto.Duration is not a map key"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -412,7 +412,7 @@ func TestStorageSchema(t *testing.T) {
 			runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
 			runGit(t, dir, "tag", "v0.1.0")
 			// The release predates the rule that new storage stores
-			// apitime.Time instead of time.Time.
+			// apidto.Time instead of time.Time.
 			path := schemaPath(t, dir, source)
 			s := NewStorageSchema(path, old)
 			content, _, err := s.render()
@@ -505,7 +505,7 @@ func TestStorageSchema(t *testing.T) {
 				type testStoredTimes struct {
 					At    time.Time          `json:"at"`
 					List  testStoredTimeList `json:"list"`
-					Since apitime.Time       `json:"since"`
+					Since apidto.Time        `json:"since"`
 				}
 				path, err := regenerate(t, &change{old: asJSON(reflect.TypeFor[testStoredTimes]()), cur: asJSON(reflect.TypeFor[testStoredTimes]())})
 				if err != nil {
@@ -520,7 +520,7 @@ func TestStorageSchema(t *testing.T) {
 					t.Fatal(err)
 				}
 				at := time.Date(2026, 11, 27, 12, 34, 56, 789, time.FixedZone("", -7*3600))
-				row, err := jsonv2.Marshal(testStoredTimes{At: at, List: testStoredTimeList{at}, Since: apitime.FromTime(at)})
+				row, err := jsonv2.Marshal(testStoredTimes{At: at, List: testStoredTimeList{at}, Since: apidto.FromTime(at)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -586,7 +586,7 @@ func TestStorageSchema(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					path, err := regenerate(t, &tc.change)
-					want := "storage schema " + path + ": " + tc.want + ": time.Time is only for released storage versions; store apitime.Time"
+					want := "storage schema " + path + ": " + tc.want + ": time.Time is only for released storage versions; store apidto.Time"
 					if err == nil || err.Error() != want {
 						t.Fatalf("Generate: %v; want %s", err, want)
 					}
@@ -599,7 +599,7 @@ func TestStorageSchema(t *testing.T) {
 				runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
 				runGit(t, dir, "tag", "v1.0.0")
 				path := schemaPath(t, dir, "package v1\n")
-				want := "storage schema " + path + ": testStoredTimes.at: time.Time is only for released storage versions; store apitime.Time"
+				want := "storage schema " + path + ": testStoredTimes.at: time.Time is only for released storage versions; store apidto.Time"
 				s := NewStorageSchema(path, asJSON(reflect.TypeFor[testStoredTimes]()))
 				if err := s.Generate(); err == nil || err.Error() != want {
 					t.Fatalf("Generate: %v; want %s", err, want)
@@ -807,7 +807,7 @@ type testStoredTimeRow struct {
 }
 
 // testStoredTimes holds time.Time in a field and in a named slice, as storage
-// released before apitime does.
+// released before apidto does.
 type testStoredTimes struct {
 	At   time.Time          `json:"at"`
 	List testStoredTimeList `json:"list"`

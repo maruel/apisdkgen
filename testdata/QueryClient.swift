@@ -60,7 +60,13 @@ extension URLSession {
             _ = try await client.rateLimited()
             preconditionFailure("rate limit was not rejected")
         } catch let error as ApiError {
-            precondition(error.statusCode == 429 && error.code == "UNKNOWN" && error.message == "rate limit exceeded\n" && error.retryAfter == "7")
+            precondition(error.statusCode == 429 && error.code == .other("UNKNOWN") && error.message == "rate limit exceeded\n" && error.retryAfter == "7")
+        }
+        do {
+            _ = try await client.failed()
+            preconditionFailure("error response was not rejected")
+        } catch let error as ApiError {
+            precondition(error.statusCode == 400 && error.code == .BadRequest && error.message == "bad item" && error.details?["id"] == .string("x") && error.retryAfter == nil)
         }
         for stream in [client.events(query: query), client.eventsReconnecting(query: query), client.namedEvents(query: query), client.namedEventsReconnecting(query: query)] {
             var iterator = stream.makeAsyncIterator()
