@@ -67,6 +67,12 @@ func (v *stringConstValue) mergeType(other stringConstValue) error {
 	return nil
 }
 
+// TODO: loadDocsInDir in docregistry.go builds this resolver as a literal and
+// fills declarations through its own walk of the const declarations, so the
+// resolver's setup lives apart from its methods and TestLoadDocsInDir tests
+// constant resolution through the registry. Move the walk into a constructor
+// here, such as newStringConstResolver(fset, files, aliases) returning the
+// resolver and the declaration order, and test it in support_test.go.
 type stringConstResolver struct {
 	aliases      map[string]struct{}
 	declarations map[string]stringConstDecl
