@@ -6,18 +6,10 @@ import (
 	_ "embed"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"maps"
-	"os"
-	"path/filepath"
-	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/maruel/apisdkgen/apispec"
 )
 
 var identifierRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -42,123 +34,6 @@ var swiftReservedWords = map[string]struct{}{
 // kotlinStringLiteral escapes interpolation in Kotlin string data.
 func kotlinStringLiteral(value string) string {
 	return strings.ReplaceAll(strconv.Quote(value), "$", `\$`)
-}
-
-// loadDocsInDir parses Go source files in dir and extracts documentation
-// comments, source file tracking, and the string enums among types, then
-// attaches the immutable configuration and merges its configured error-code
-// alias.
-func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C], types []reflect.Type) (*docRegistry[C], error) {
-	needed := map[string]struct{}{}
-	for _, t := range types {
-		if t.Kind() == reflect.String {
-			needed[typeName(t)] = struct{}{}
-		}
-	}
-	codeName := ""
-	if len(cfg.ErrorCodes) != 0 {
-		codeName = reflect.TypeFor[C]().Name()
-		needed[codeName] = struct{}{}
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	fset := token.NewFileSet()
-	var files []*ast.File
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, parser.ParseComments)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, f)
-	}
-	reg := &docRegistry[C]{
-		cfg:      cfg,
-		typeDoc:  map[string]string{},
-		typeFile: map[string]string{},
-		fieldDoc: map[string]map[string]string{},
-	}
-
-	// Pass 1: collect struct types and string alias declarations.
-	stringAliases := map[string]struct{}{}
-	for _, file := range files {
-		reg.addTypeDecls(fset, file, stringAliases)
-	}
-	if err := reg.addAPIDTODocs(fset, types); err != nil {
-		return nil, err
-	}
-
-	// Resolve only constants belonging to reachable string aliases. Other
-	// declarations remain available as references without requiring a complete
-	// type-checkable consumer package.
-	resolver := stringConstResolver{aliases: stringAliases, declarations: map[string]stringConstDecl{}, values: map[string]stringConstValue{}, active: map[string]struct{}{}}
-	var names []string
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-			var prior *ast.ValueSpec
-			for _, spec := range gen.Specs {
-				vs := spec.(*ast.ValueSpec) //nolint:forcetypeassert // Const declarations contain only value specs.
-				value := vs
-				if len(vs.Values) == 0 {
-					value = prior
-				} else {
-					prior = vs
-				}
-				if value == nil || len(value.Values) != len(vs.Names) {
-					return nil, fmt.Errorf("invalid constant declaration at %s", fset.Position(vs.Pos()))
-				}
-				for i, name := range vs.Names {
-					if name.Name == "_" {
-						continue
-					}
-					resolver.declarations[name.Name] = stringConstDecl{expr: value.Values[i], typ: value.Type, doc: valueSpecDoc(vs)}
-					names = append(names, name.Name)
-				}
-			}
-		}
-	}
-	aliasConsts := map[string][]aliasConstant{}
-	for _, name := range names {
-		typ := resolver.constantType(name, map[string]struct{}{})
-		if _, ok := needed[typ]; !ok || typ == codeName {
-			continue
-		}
-		v, err := resolver.resolve(name)
-		if err != nil {
-			return nil, fmt.Errorf("string constant %s: %w", name, err)
-		}
-		aliasConsts[v.typeName] = append(aliasConsts[v.typeName], aliasConstant{name: name, value: v.value, doc: resolver.declarations[name].doc})
-	}
-
-	// Build aliases in sorted order for deterministic output.
-	aliasNames := slices.Sorted(maps.Keys(stringAliases))
-	for _, name := range aliasNames {
-		if _, ok := needed[name]; !ok {
-			continue
-		}
-		reg.aliases = append(reg.aliases, aliasInfo{
-			name:      name,
-			constants: aliasConsts[name],
-		})
-	}
-
-	reg.aliasNames = map[string]struct{}{}
-	for _, a := range reg.aliases {
-		reg.aliasNames[a.name] = struct{}{}
-	}
-
-	if err := reg.addConfiguredErrorCodeAlias(); err != nil {
-		return nil, fmt.Errorf("configuring error-code type: %w", err)
-	}
-	return reg, nil
 }
 
 // apidtoErrorSource documents the apidto error format types.
