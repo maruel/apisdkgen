@@ -7,7 +7,7 @@ help:
 	@printf '  %-14s - %s\n' 'make test' 'Run Go and generated TypeScript, Kotlin, and Swift tests'
 	@printf '  %-14s - %s\n' 'make test-deps' 'Install pinned SDK test dependencies'
 	@printf '  %-14s - %s\n' 'make update-golden' 'Regenerate golden expectations and run the tests'
-	@printf '  %-14s - %s\n' 'make fix' 'Format source and refresh the file index'
+	@printf '  %-14s - %s\n' 'make fix' 'Apply lint fixes, format source, and refresh the file index'
 	@printf '  %-14s - %s\n' 'make git-hooks' 'Install Git hooks'
 
 # The custom binary embeds three module plugins. Cache it by build inputs rather
@@ -21,7 +21,11 @@ custom-gcl:
 	go tool golangci-lint custom --version "$$version"; \
 	printf '%s\n' "$$key" > .custom-gcl.sha
 
-fix:
+fix: custom-gcl
+	@# The plugin fixes only within a file; the standalone fixer also moves code
+	@# across files. It runs the version .custom-gcl.yml pins.
+	@go run github.com/maruel/methodfilecheck/cmd/methodfilecheck@$$(awk '/maruel\/methodfilecheck$$/ {getline; print $$2}' .custom-gcl.yml) -fix ./...
+	./custom-gcl run --show-stats=false --fix ./...
 	go tool golangci-lint fmt
 	@go tool shfmt -w scripts/*.sh scripts/hooks/*
 	@python3 scripts/update_agents_file_index.py
