@@ -274,7 +274,8 @@ func (w *routeQueryWriter[C]) writeTSJSONMethod(decode string) {
 // tsQueryType preserves query omission rules independently of JSON presence.
 func (w *routeQueryWriter[C]) tsQueryType() string {
 	var optional []string
-	for _, field := range w.fields {
+	for i := range w.fields {
+		field := &w.fields[i]
 		if field.optional {
 			optional = append(optional, fmt.Sprintf("%q", field.jsonName))
 		}
@@ -290,7 +291,8 @@ func (w *routeQueryWriter[C]) tsQueryType() string {
 // A Date is apidto.Time seconds since the Unix epoch.
 func (w *routeQueryWriter[C]) writeTSQuery() {
 	w.b.WriteString("      const search = new URLSearchParams();\n")
-	for _, f := range w.fields {
+	for i := range w.fields {
+		f := &w.fields[i]
 		value := "query[" + fmt.Sprintf("%q", f.jsonName) + "]"
 		text := "String(" + value + ")"
 		if t := f.field.Type; t == apidtoTimeType || t.Kind() == reflect.Pointer && t.Elem() == apidtoTimeType {
@@ -580,7 +582,8 @@ func (w *routeQueryWriter[C]) writeSwiftReconnectingFunc() {
 
 func (w *routeQueryWriter[C]) kotlinQueryPath(path string) string {
 	pairs := make([]string, 0, len(w.fields))
-	for _, f := range w.fields {
+	for i := range w.fields {
+		f := &w.fields[i]
 		pairs = append(pairs, fmt.Sprintf("%s to %s", kotlinStringLiteral(f.name), kotlinStringLiteral(f.jsonName)))
 	}
 	return "this.queryPath(" + path + ", query, mapOf(" + strings.Join(pairs, ", ") + "))"
@@ -588,7 +591,8 @@ func (w *routeQueryWriter[C]) kotlinQueryPath(path string) string {
 
 func (w *routeQueryWriter[C]) swiftQueryPath(path string) string {
 	pairs := make([]string, 0, len(w.fields))
-	for _, f := range w.fields {
+	for i := range w.fields {
+		f := &w.fields[i]
 		pairs = append(pairs, fmt.Sprintf("(%q, %q)", f.name, f.jsonName))
 	}
 	return "try self.queryPath(" + path + ", query, [" + strings.Join(pairs, ", ") + "])"
@@ -671,7 +675,8 @@ func (w *tsDecoders[C]) write(b *strings.Builder) error {
 			return err
 		}
 		var entries []string
-		for _, f := range fields {
+		for i := range fields {
+			f := &fields[i]
 			expr, err := w.expr(f.field.Type)
 			if err != nil {
 				return err

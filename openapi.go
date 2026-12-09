@@ -284,7 +284,8 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range fields {
+	for i := range fields {
+		f := &fields[i]
 		t := f.field.Type
 		if t.Kind() == reflect.Pointer {
 			t = t.Elem()

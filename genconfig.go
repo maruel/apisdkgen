@@ -76,9 +76,9 @@ var jsonValueTypes = []apispec.SpecialType{
 // specials does not map.
 func withDefaults(specials, defaults []apispec.SpecialType) []apispec.SpecialType {
 	out := slices.Clone(specials)
-	for _, d := range defaults {
-		if !hasSpecial(specials, d.Type) {
-			out = append(out, d)
+	for i := range defaults {
+		if !hasSpecial(specials, defaults[i].Type) {
+			out = append(out, defaults[i])
 		}
 	}
 	return out
@@ -193,7 +193,8 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 				if err != nil {
 					return err
 				}
-				for _, f := range fields {
+				for i := range fields {
+					f := &fields[i]
 					if err := walk(f.field.Type); err != nil {
 						return err
 					}
@@ -250,7 +251,7 @@ type customSymbolsTarget struct {
 // policies of the selected outputs.
 type sdkTypeValidator[C ~string] struct {
 	d   *docRegistry[C]
-	out outputPaths
+	out *outputPaths
 	// types holds the reachable SDK types and the special types with custom
 	// source.
 	types []reflect.Type
@@ -258,9 +259,10 @@ type sdkTypeValidator[C ~string] struct {
 
 // newSDKTypeValidator checks the SSE roots, field presence, and custom sources
 // of d, then collects the types that names and cycles check.
-func newSDKTypeValidator[C ~string](d *docRegistry[C], out outputPaths) (*sdkTypeValidator[C], error) {
+func newSDKTypeValidator[C ~string](d *docRegistry[C], out *outputPaths) (*sdkTypeValidator[C], error) {
 	if out.KotlinDir != "" || out.SwiftDir != "" {
-		for _, r := range d.cfg.Routes {
+		for i := range d.cfg.Routes {
+			r := &d.cfg.Routes[i]
 			if !r.IsSSE {
 				continue
 			}
@@ -288,7 +290,8 @@ func newSDKTypeValidator[C ~string](d *docRegistry[C], out outputPaths) (*sdkTyp
 			}
 		}
 	}
-	for _, special := range d.cfg.SpecialTypes {
+	for i := range d.cfg.SpecialTypes {
+		special := &d.cfg.SpecialTypes[i]
 		if special.TSSource == "" && special.KotlinSource == "" && special.SwiftSource == "" {
 			continue
 		}
@@ -341,7 +344,8 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 	}
 	queryNames := map[string]reflect.Type{}
-	for _, r := range v.d.cfg.Routes {
+	for i := range v.d.cfg.Routes {
+		r := &v.d.cfg.Routes[i]
 		if r.Query == nil {
 			continue
 		}
@@ -358,7 +362,8 @@ func (v *sdkTypeValidator[C]) names() error {
 		queryNames[name] = r.Query
 	}
 	tsImports := map[string]struct{}{}
-	for _, r := range v.d.cfg.Routes {
+	for i := range v.d.cfg.Routes {
+		r := &v.d.cfg.Routes[i]
 		tsImports[r.Resp.Name()] = struct{}{}
 		if r.Req != nil {
 			tsImports[r.Req.Name()] = struct{}{}
@@ -430,7 +435,8 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 	}
 	validators := map[string]struct{}{}
-	for _, special := range v.d.cfg.SpecialTypes {
+	for i := range v.d.cfg.SpecialTypes {
+		special := &v.d.cfg.SpecialTypes[i]
 		name := special.TSValidator
 		if v.out.TypeScriptDir == "" || name == "" {
 			continue
@@ -501,7 +507,8 @@ func (v *sdkTypeValidator[C]) names() error {
 		ktReserved["ErrorCodes"] = struct{}{}
 		swReserved["ErrorCodes"] = struct{}{}
 	}
-	for _, special := range v.d.cfg.SpecialTypes {
+	for i := range v.d.cfg.SpecialTypes {
+		special := &v.d.cfg.SpecialTypes[i]
 		for _, target := range []customSymbolsTarget{
 			{"Kotlin", v.out.KotlinDir != "", special.KotlinSymbols, ktReserved},
 			{"Swift", v.out.SwiftDir != "", special.SwiftSymbols, swReserved},
@@ -630,7 +637,8 @@ func (v *sdkTypeValidator[C]) cycles() error {
 			if err != nil {
 				return err
 			}
-			for _, f := range fields {
+			for i := range fields {
+				f := &fields[i]
 				if err := inline(f.field.Type); err != nil {
 					return err
 				}
@@ -722,7 +730,8 @@ func appendConfigSeeds[C ~string](c *apispec.Config[C], seeds []reflect.Type) []
 	if c.DefaultErrorModel() {
 		seeds = append(seeds, reflect.TypeFor[apidto.ErrorResponse[C]]())
 	}
-	for _, special := range c.SpecialTypes {
+	for i := range c.SpecialTypes {
+		special := &c.SpecialTypes[i]
 		seeds = append(seeds, special.Dependencies...)
 	}
 	return seeds

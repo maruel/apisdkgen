@@ -1,6 +1,7 @@
-# Static analysis and formatting for the standalone SDK generator.
+# Static analysis and formatting rules for the Go code.
 version: "2"
 run:
+  allow-parallel-runners: true
   tests: true
 linters:
   enable:
@@ -16,7 +17,6 @@ linters:
     - dupword
     - durationcheck
     - embeddedstructfieldcheck
-    - errcheck
     - errchkjson
     - errname
     - errorlint
@@ -39,7 +39,6 @@ linters:
     - iface
     - importas
     - inamedparam
-    - ineffassign
     - intrange
     - iotamixing
     - loggercheck
@@ -55,6 +54,7 @@ linters:
     - noctx
     - nolintlint
     - nosprintfhostport
+    - paralleltest
     - perfsprint
     - prealloc
     - predeclared
@@ -63,7 +63,6 @@ linters:
     - revive
     - sloglint
     - sqlclosecheck
-    - staticcheck
     - tparallel
     - unconvert
     - unparam
@@ -73,37 +72,36 @@ linters:
     - wastedassign
     - whitespace
   settings:
-    exhaustive:
-      default-signifies-exhaustive: true
     custom:
       commentcheck:
         type: module
-        description: Exported declarations need attached comments starting with their name.
+        description: Exported declarations need doc comments starting with their name; doc comments must attach to their declaration.
         settings: {}
       idiomcheck:
         type: module
-        description: Test and set idioms of the owner's Go rules.
+        description: Owner Go idioms for test helpers, sets, test defers and sleeps, method tests, typed constants and test logs.
         settings: {}
       methodfilecheck:
         type: module
-        description: Methods belong in the same file as their receiver type.
+        description: Methods must be declared in the same file as their receiver type, in one contiguous block.
         settings: {}
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
     revive:
       rules:
         - name: exported
           disabled: false
   exclusions:
-    generated: lax
     rules:
       # Generated-client tests deliberately exercise Unicode query values.
-      - path: '^(apisdkgen|docregistry)_test\.go$'
+      - path: ^(apisdkgen|docregistry)_test\.go$
         linters: [gosmopolitan]
-      - path: (.+)\.go$
-        text: should have a package comment
 formatters:
   enable:
     - gofmt
     - goimports
-  settings:
-    gofmt:
-      simplify: true

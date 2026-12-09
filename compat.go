@@ -691,9 +691,8 @@ type oasDocument struct {
 
 // route returns the shape of op and the schemas that its requests and responses
 // hold. Operation parameters override shared ones of the same name and location.
-func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (*routeShape, []any, []any, error) {
-	r := &routeShape{request: noSchema, params: map[string]*paramShape{}, response: noSchema}
-	var req, resp []any
+func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (r *routeShape, req, resp []any, err error) {
+	r = &routeShape{request: noSchema, params: map[string]*paramShape{}, response: noSchema}
 	for _, p := range slices.Concat(shared, op.Parameters) {
 		if p == nil {
 			continue

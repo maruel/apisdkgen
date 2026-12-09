@@ -666,7 +666,7 @@ type É string
 			})
 			t.Run("invalid output roots", func(t *testing.T) {
 				t.Parallel()
-				for _, root := range []string{"", ".", "." + string(os.PathSeparator), "nested" + string(os.PathSeparator) + "..", string(os.PathSeparator)} {
+				for _, root := range []string{"", ".", "." + string(os.PathSeparator), filepath.Join("nested", ".."), string(os.PathSeparator)} {
 					// No versions keeps this test non-destructive if root validation regresses.
 					api := NewAPI(root, "FixtureSDK")
 					if err := api.Generate(); err == nil || err.Error() != "output directory must be a non-root package directory" {
@@ -979,7 +979,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 			}
 		}
 	}
-	for _, tc := range []struct {
+	for _, tc := range []*struct {
 		name    string
 		lang    Language
 		version Version

@@ -14,7 +14,9 @@ import (
 )
 
 func TestTime(t *testing.T) {
+	t.Parallel()
 	t.Run("MarshalJSONTo", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			in   int64
 			want string
@@ -35,7 +37,9 @@ func TestTime(t *testing.T) {
 		}
 	})
 	t.Run("UnmarshalJSONFrom", func(t *testing.T) {
+		t.Parallel()
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
 			for _, tc := range []struct {
 				in   string
 				want int64
@@ -68,6 +72,7 @@ func TestTime(t *testing.T) {
 			}
 		})
 		t.Run("error", func(t *testing.T) {
+			t.Parallel()
 			for _, tc := range []struct {
 				in   string
 				want string
@@ -89,7 +94,9 @@ func TestTime(t *testing.T) {
 		})
 	})
 	t.Run("text", func(t *testing.T) {
+		t.Parallel()
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
 			for _, tc := range []struct {
 				in   string
 				want int64
@@ -108,6 +115,7 @@ func TestTime(t *testing.T) {
 			}
 		})
 		t.Run("error", func(t *testing.T) {
+			t.Parallel()
 			for _, tc := range []struct {
 				in   string
 				want string
@@ -129,6 +137,7 @@ func TestTime(t *testing.T) {
 		})
 	})
 	t.Run("AsTime", func(t *testing.T) {
+		t.Parallel()
 		at := UnixMilli(1700000000123)
 		if got := at.AsTime(); !got.Equal(time.UnixMilli(1700000000123)) || got.Location() != time.UTC {
 			t.Errorf("AsTime() = %v", got)
@@ -139,6 +148,7 @@ func TestTime(t *testing.T) {
 		}
 	})
 	t.Run("omitzero", func(t *testing.T) {
+		t.Parallel()
 		type row struct {
 			At   Time     `json:"at,omitzero"`
 			Took Duration `json:"took,omitzero"`
@@ -150,6 +160,7 @@ func TestTime(t *testing.T) {
 }
 
 func TestFromTime(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2023, 11, 14, 22, 13, 20, 123999999, time.FixedZone("x", 3600))
 	if got := FromTime(at); got.UnixMilli() != 1700000000123-3600000 {
 		t.Errorf("FromTime(%v) = %d", at, got.UnixMilli())
@@ -163,6 +174,7 @@ func TestFromTime(t *testing.T) {
 }
 
 func TestNow(t *testing.T) {
+	t.Parallel()
 	before := time.Now().UnixMilli()
 	now := Now()
 	got := now.UnixMilli()
@@ -172,19 +184,24 @@ func TestNow(t *testing.T) {
 }
 
 func TestDuration(t *testing.T) {
+	t.Parallel()
 	t.Run("MarshalJSONTo", func(t *testing.T) {
+		t.Parallel()
 		if got := mustJSON(t, Milliseconds(-1500)); got != "-1.5" {
 			t.Errorf("Marshal = %s, want -1.5", got)
 		}
 	})
 	t.Run("UnmarshalJSONFrom", func(t *testing.T) {
+		t.Parallel()
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
 			var d Duration
 			if err := json.Unmarshal([]byte("2.0005"), &d); err != nil || d.Milliseconds() != 2001 {
 				t.Errorf("Unmarshal = %d, %v; want 2001", d.Milliseconds(), err)
 			}
 		})
 		t.Run("error", func(t *testing.T) {
+			t.Parallel()
 			d := Milliseconds(7)
 			err := json.Unmarshal([]byte(`"1s"`), &d)
 			if _, ok := errors.AsType[*json.SemanticError](err); !ok || d.Milliseconds() != 7 {
@@ -193,7 +210,9 @@ func TestDuration(t *testing.T) {
 		})
 	})
 	t.Run("text", func(t *testing.T) {
+		t.Parallel()
 		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
 			var d Duration
 			if err := d.UnmarshalText([]byte("-1.5")); err != nil || d.Milliseconds() != -1500 {
 				t.Errorf("UnmarshalText = %d, %v; want -1500", d.Milliseconds(), err)
@@ -203,6 +222,7 @@ func TestDuration(t *testing.T) {
 			}
 		})
 		t.Run("error", func(t *testing.T) {
+			t.Parallel()
 			d := Milliseconds(7)
 			if err := d.UnmarshalText([]byte("1s")); err == nil || err.Error() != `want a number of seconds, got "1s"` || d.Milliseconds() != 7 {
 				t.Errorf("UnmarshalText(1s) = %d, %v; want unchanged and an error", d.Milliseconds(), err)
@@ -210,6 +230,7 @@ func TestDuration(t *testing.T) {
 		})
 	})
 	t.Run("AsDuration", func(t *testing.T) {
+		t.Parallel()
 		d := Milliseconds(-1500)
 		if got := d.AsDuration(); got != -1500*time.Millisecond {
 			t.Errorf("AsDuration = %v", got)
@@ -218,6 +239,7 @@ func TestDuration(t *testing.T) {
 }
 
 func TestFromDuration(t *testing.T) {
+	t.Parallel()
 	d := FromDuration(-1500*time.Microsecond - 1)
 	if got := d.Milliseconds(); got != -1 {
 		t.Errorf("FromDuration = %d, want -1", got)
@@ -231,7 +253,9 @@ type tomlRow struct {
 }
 
 func TestTOML(t *testing.T) {
+	t.Parallel()
 	t.Run("round trip", func(t *testing.T) {
+		t.Parallel()
 		in := tomlRow{At: UnixMilli(1700000000123), Took: new(Milliseconds(-1500))}
 		var b strings.Builder
 		if err := toml.NewEncoder(&b).EnableMarshalerInterface().Encode(in); err != nil {
@@ -246,6 +270,7 @@ func TestTOML(t *testing.T) {
 		}
 	})
 	t.Run("valid", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			in       string
 			at, took int64
@@ -264,6 +289,7 @@ func TestTOML(t *testing.T) {
 		}
 	})
 	t.Run("error", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			in   string
 			want string

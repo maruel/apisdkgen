@@ -15,7 +15,9 @@ import (
 type testCode string
 
 func TestError(t *testing.T) {
+	t.Parallel()
 	t.Run("Error", func(t *testing.T) {
+		t.Parallel()
 		e := &Error[testCode]{Status: 404, Code: "NOT_FOUND", Message: "task not found"}
 		if got := e.Error(); got != "task not found" {
 			t.Errorf("Error() = %q", got)
@@ -29,6 +31,7 @@ func TestError(t *testing.T) {
 		}
 	})
 	t.Run("Response", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name      string
 			in        Error[testCode]
@@ -41,6 +44,7 @@ func TestError(t *testing.T) {
 			{"cause", Error[testCode]{Status: 500, Code: "INTERNAL_ERROR", Message: "read", Cause: fs.ErrNotExist}, "r1", `{"error":{"code":"INTERNAL_ERROR","message":"read","request_id":"r1"}}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				if got := mustJSON(t, tc.in.Response(tc.requestID)); got != tc.want {
 					t.Errorf("got %s; want %s", got, tc.want)
 				}
@@ -50,6 +54,7 @@ func TestError(t *testing.T) {
 }
 
 func TestRequestIDHandler(t *testing.T) {
+	t.Parallel()
 	// serve returns the ID that the handler read and checks that the response
 	// echoes it.
 	serve := func(t *testing.T, sent []string) string {
@@ -72,8 +77,10 @@ func TestRequestIDHandler(t *testing.T) {
 		return got
 	}
 	t.Run("valid", func(t *testing.T) {
+		t.Parallel()
 		for _, id := range []string{"a", "Zz09-._~", "0b3c6f0e-7a1d-4c8e-9f2b-5d6e7f8a9b0c", "q+/Zx9w=", "q-_Zx9w", `!"#$%&'()*,:;<>?@[\]^{|}`, strings.Repeat("x", 64)} {
 			t.Run(id, func(t *testing.T) {
+				t.Parallel()
 				if got := serve(t, []string{id}); got != id {
 					t.Errorf("handler read %q; want %q", got, id)
 				}
@@ -81,6 +88,7 @@ func TestRequestIDHandler(t *testing.T) {
 		}
 	})
 	t.Run("replaced", func(t *testing.T) {
+		t.Parallel()
 		random := regexp.MustCompile(`^[A-Z2-7]{26}$`)
 		for _, tc := range []struct {
 			name string
@@ -96,6 +104,7 @@ func TestRequestIDHandler(t *testing.T) {
 			{"non-ASCII", []string{"é"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				if got := serve(t, tc.sent); !random.MatchString(got) {
 					t.Errorf("handler read %q; want a new random ID", got)
 				}

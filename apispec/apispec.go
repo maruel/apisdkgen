@@ -5,17 +5,17 @@
 // SDKs and [JSON] storage schemas describe what encoding/json/v2 with its
 // default options writes and reads; the consumer's servers and readers and
 // writers must use it. A "-" tag hides a field, a tag name renames it, and an
-// embedded struct, or a field with the embed option, contributes its fields;
-// of the fields sharing a name, the only one at the shallowest depth, or the
-// only tagged one there, wins. Names match case-sensitively; a field with the
+// embedded struct, or a field with the embed option, contributes its fields; of
+// the fields sharing a name, the only one at the shallowest depth, or the only
+// tagged one there, wins. Names match case-sensitively; a field with the
 // case:ignore option also reads its name in another case or with dashes and
 // underscores, but a schema lists only the name that the writer emits. A nil
-// slice or map encodes as [] or {}, never null. A slice or an array of
-// unnamed bytes is a base64 string, "" when nil. Two fields of one struct
-// sharing a name, an embedded map or jsontext.Value, which holds unknown
-// members, and the string and format options are unsupported. A type with a
-// JSON or text codec needs a [SpecialType] entry; storage describes time.Time
-// and json.RawMessage without one. SDKs map any and json.RawMessage, the same
+// slice or map encodes as [] or {}, never null. A slice or an array of unnamed
+// bytes is a base64 string, "" when nil. Two fields of one struct sharing a
+// name, an embedded map or jsontext.Value, which holds unknown members, and the
+// string and format options are unsupported. A type with a JSON or text codec
+// needs a [SpecialType] entry; storage describes time.Time and
+// [json.RawMessage] without one. SDKs map any and [json.RawMessage], the same
 // type as jsontext.Value, to any JSON value: unknown in TypeScript, JsonElement
 // in Kotlin, and JSONValue in Swift; an entry for them replaces that mapping.
 // Every integer and floating-point kind is a JSON number.
@@ -32,7 +32,7 @@
 // and Swift to Date and TimeInterval. Neither type is a map key. SDKs reject
 // time.Time and time.Duration, and storage rejects time.Duration. Storage
 // reads time.Time only in the files, definitions, and fields of the release
-// in the previous Git tag; new ones use apidto.Time. Outside a Git work tree,
+// in the previous Git tag; new ones use [apidto.Time]. Outside a Git work tree,
 // as for the release comparison, that rule does not apply.
 //
 // # SDK presence and null
@@ -44,12 +44,12 @@
 // omitempty field is omitted when its value encodes as null, "", [], or {}, so
 // it is never null. Generation rejects omitempty on a JSON field that never
 // encodes so, such as a bool, a number, a non-empty array, or a struct with a
-// required field, and on a discriminated variant payload that may; use
-// omitzero there. A type that only [Route.Query] reaches keeps omitempty, as
-// no JSON encoder writes it. An omitzero field is omitted when its Go value is
-// zero, and null only when a non-zero value encodes as null, such as a pointer
-// to a nil pointer. A [SpecialType] of a string, slice, map, pointer, or
-// interface kind may encode as an empty value, and one of an array kind may
+// required field, and on a discriminated variant payload that may; use omitzero
+// there. A type that only the Query field of [Route] reaches keeps omitempty,
+// as no JSON encoder writes it. An omitzero field is omitted when its Go value
+// is zero, and null only when a non-zero value encodes as null, such as a
+// pointer to a nil pointer. A [SpecialType] of a string, slice, map, pointer,
+// or interface kind may encode as an empty value, and one of an array kind may
 // only when its length is zero. One of another kind is assumed to do so only
 // when its mapped types admit any JSON value.
 //
@@ -145,7 +145,8 @@ func (c *Config[C]) Validate() error {
 		}
 	}
 	specialTypes := map[reflect.Type]struct{}{}
-	for i, special := range c.SpecialTypes {
+	for i := range c.SpecialTypes {
+		special := &c.SpecialTypes[i]
 		if special.Type == nil {
 			return fmt.Errorf("SpecialTypes[%d]: type must not be nil", i)
 		}
@@ -414,7 +415,7 @@ const (
 	// interface, whose UnmarshalJSON or UnmarshalJSONFrom method receives the
 	// null: its explicit schema applies verbatim.
 	//
-	// time.Time is an RFC 3339 string or null, and json.RawMessage, the same
+	// time.Time is an RFC 3339 string or null, and [json.RawMessage], the same
 	// type as jsontext.Value, any value; an entry for them replaces that
 	// schema. An apidto time type is a number or null.
 	JSON Format = "JSON"

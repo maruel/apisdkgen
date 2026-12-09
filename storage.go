@@ -244,7 +244,8 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 			if err != nil {
 				return err
 			}
-			for _, f := range fields {
+			for i := range fields {
+				f := &fields[i]
 				if err := walk(f.field.Type, timeUse{def: typeName(t), field: f.name}); err != nil {
 					return fmt.Errorf("%s.%s: %w", typeName(t), f.field.Name, err)
 				}

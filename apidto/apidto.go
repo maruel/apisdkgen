@@ -54,8 +54,9 @@ import (
 )
 
 // Time is an instant in milliseconds since the Unix epoch, UTC. Zero is the
-// zero time.Time, so the Unix epoch itself reads back as the zero time.Time.
-type Time struct { //nolint:recvcheck // Immutable value like time.Time; only the decoders mutate.
+// zero [time.Time], so the Unix epoch itself reads back as the zero
+// [time.Time].
+type Time struct {
 	ms int64
 }
 
@@ -65,7 +66,7 @@ func UnixMilli(ms int64) Time {
 }
 
 // FromTime returns t truncated to the millisecond, as [time.Time.UnixMilli]
-// does; the zero time.Time returns zero.
+// does; the zero [time.Time] returns zero.
 func FromTime(t time.Time) Time {
 	if t.IsZero() {
 		return Time{}
@@ -84,7 +85,7 @@ func (t Time) UnixMilli() int64 {
 }
 
 // AsTime returns t in UTC, so its text does not depend on the local time zone;
-// zero returns the zero time.Time.
+// zero returns the zero [time.Time].
 func (t Time) AsTime() time.Time {
 	if t.ms == 0 {
 		return time.Time{}
@@ -92,7 +93,7 @@ func (t Time) AsTime() time.Time {
 	return time.UnixMilli(t.ms).UTC()
 }
 
-// IsZero reports whether t is zero, the zero time.Time.
+// IsZero reports whether t is zero, the zero [time.Time].
 func (t Time) IsZero() bool {
 	return t.ms == 0
 }
@@ -123,7 +124,7 @@ func (t Time) MarshalTOML() ([]byte, error) {
 }
 
 // Duration is an elapsed time in milliseconds.
-type Duration struct { //nolint:recvcheck // Immutable value like time.Duration; only the decoders mutate.
+type Duration struct {
 	ms int64
 }
 
@@ -143,7 +144,7 @@ func (d Duration) Milliseconds() int64 {
 	return d.ms
 }
 
-// AsDuration returns d as a time.Duration, which overflows beyond about 292
+// AsDuration returns d as a [time.Duration], which overflows beyond about 292
 // years.
 func (d Duration) AsDuration() time.Duration {
 	return time.Duration(d.ms) * time.Millisecond
@@ -211,7 +212,7 @@ func readMillis(dec *jsontext.Decoder, ms *int64) error {
 }
 
 // jsonNumber matches the JSON number grammar of RFC 8259.
-var jsonNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+var jsonNumber = regexp.MustCompile(`^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$`)
 
 // textMillis reads text holding a JSON number of seconds into ms as
 // milliseconds. It leaves ms unchanged on error.
