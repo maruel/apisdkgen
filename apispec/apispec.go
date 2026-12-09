@@ -12,11 +12,11 @@
 // underscores, but a schema lists only the name that the writer emits. A nil
 // slice or map encodes as [] or {}, never null. A slice or an array of unnamed
 // bytes is a base64 string, "" when nil. Two fields of one struct sharing a
-// name, an embedded map or jsontext.Value, which holds unknown members, and the
+// name, an embedded map or [jsontext.Value], which holds unknown members, and the
 // string and format options are unsupported. A type with a JSON or text codec
 // needs a [SpecialType] entry; storage describes time.Time and
-// [json.RawMessage] without one. SDKs map any and [json.RawMessage], the same
-// type as jsontext.Value, to any JSON value: unknown in TypeScript, JsonElement
+// [jsontext.Value] without one. SDKs map any and [jsontext.Value], the same
+// type as encoding/json's RawMessage, to any JSON value: unknown in TypeScript, JsonElement
 // in Kotlin, and JSONValue in Swift; an entry for them replaces that mapping.
 // Every integer and floating-point kind is a JSON number.
 //
@@ -65,7 +65,8 @@
 package apispec
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -415,8 +416,8 @@ const (
 	// interface, whose UnmarshalJSON or UnmarshalJSONFrom method receives the
 	// null: its explicit schema applies verbatim.
 	//
-	// time.Time is an RFC 3339 string or null, and [json.RawMessage], the same
-	// type as jsontext.Value, any value; an entry for them replaces that
+	// time.Time is an RFC 3339 string or null, and [jsontext.Value], the same
+	// type as encoding/json's RawMessage, any value; an entry for them replaces that
 	// schema. An apidto time type is a number or null.
 	JSON Format = "JSON"
 	// TOML follows github.com/pelletier/go-toml/v2 decoding. An absent key
@@ -497,7 +498,7 @@ func checkTimeEntry(t reflect.Type) error {
 }
 
 func isJSONObject(s string) bool {
-	var schema map[string]json.RawMessage
+	var schema map[string]jsontext.Value
 	return json.Unmarshal([]byte(s), &schema) == nil && schema != nil
 }
 

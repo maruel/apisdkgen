@@ -3,7 +3,7 @@
 package apisdkgen
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -3291,7 +3291,7 @@ func (d *docRegistry[C]) schema(t reflect.Type, nullable bool) (*jsonSchema, err
 	if m := lookupSpecial(d.cfg, t); m != nil {
 		s := &jsonSchema{Description: m.DocType}
 		if m.JSONSchema != "" {
-			s = &jsonSchema{raw: json.RawMessage(m.JSONSchema)}
+			s = &jsonSchema{raw: jsontext.Value(m.JSONSchema)}
 		}
 		if nullable && admitsNull(m) {
 			s = s.orNull()

@@ -3,9 +3,8 @@
 package apisdkgen
 
 import (
-	"encoding/json"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -96,7 +95,7 @@ type testJSONWire struct {
 	Bytes      []byte          `json:"bytes"`
 	NamedBytes testNamedBytes  `json:"namedBytes"`
 	Hash       [3]byte         `json:"hash"`
-	Raw        json.RawMessage `json:"raw"`
+	Raw        jsontext.Value  `json:"raw"`
 	Lookup     map[string]*int `json:"lookup"`
 	// Omitted matches paths like a/*/b; generated block comments must survive
 	// both delimiters.
@@ -104,8 +103,8 @@ type testJSONWire struct {
 	Container   *map[string]int       `json:"container,omitempty"`
 	PointerZero *int                  `json:"pointerZero,omitzero"`
 	ZeroList    testAlwaysNonzeroList `json:"zeroList,omitzero"`
-	RawOptional json.RawMessage       `json:"rawOptional,omitempty"`
-	RawZero     json.RawMessage       `json:"rawZero,omitzero"`
+	RawOptional jsontext.Value        `json:"rawOptional,omitempty"`
+	RawZero     jsontext.Value        `json:"rawZero,omitzero"`
 	Emptyable   testJSONEmptyable     `json:"emptyable,omitempty"` //nolint:modernize // encoding/json/v2 omits a struct that encodes as {}.
 	C           string                `json:"c"`
 	Decoder     string                `json:"decoder"`
@@ -198,7 +197,7 @@ func (m testCustomMeta) MarshalJSON() ([]byte, error) {
 	maps.Copy(fields, m.Extra)
 	fields["identity"] = m.Identity
 	fields["kind"] = m.Kind
-	return jsonv2.Marshal(fields)
+	return json.Marshal(fields)
 }
 
 // testTimes holds each layout of apidto times that a generated client
@@ -300,12 +299,12 @@ func TestJSONFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			data, err := jsonv2.Marshal(tc.value)
+			data, err := json.Marshal(tc.value)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var object map[string]jsontext.Value
-			if err := jsonv2.Unmarshal(data, &object); err != nil {
+			if err := json.Unmarshal(data, &object); err != nil {
 				t.Fatal(err)
 			}
 			fields, err := jsonFields(reflect.TypeOf(tc.value))
@@ -370,11 +369,11 @@ func testGeneratedClients(t *testing.T) {
 			t.Fatal(err)
 		}
 		empty := ""
-		text, err := jsonv2.Marshal(testDiscriminator{Kind: "text", Text: &empty})
+		text, err := json.Marshal(testDiscriminator{Kind: "text", Text: &empty})
 		if err != nil {
 			t.Fatal(err)
 		}
-		envelopeText, err := jsonv2.Marshal(testEnvelope{Kind: "text", Label: &empty, Source: testEnvelopeSource{Agent: "a"}, Text: &testEnvelopePayload{Text: ""}})
+		envelopeText, err := json.Marshal(testEnvelope{Kind: "text", Label: &empty, Source: testEnvelopeSource{Agent: "a"}, Text: &testEnvelopePayload{Text: ""}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -455,12 +454,12 @@ func testJSONWireClients(t *testing.T) {
 	zero := 0
 	// payload holds nil and zero values; full holds the values that the
 	// omission rules keep.
-	payload, err := jsonv2.Marshal(testJSONWire{PointerZero: &zero, Lookup: map[string]*int{"nil": nil}, Bytes: []byte{0, 1, 255}, Hash: [3]byte{0, 1, 255}, Container: &nilMap, RawOptional: json.RawMessage("null"), RawZero: json.RawMessage("null"), C: "c", Decoder: "decoder", Encoder: "encoder", CodingKeys: "keys", Tree: testRecursiveTree{Children: []testRecursiveTree{{Children: []testRecursiveTree{{}}}}}})
+	payload, err := json.Marshal(testJSONWire{PointerZero: &zero, Lookup: map[string]*int{"nil": nil}, Bytes: []byte{0, 1, 255}, Hash: [3]byte{0, 1, 255}, Container: &nilMap, RawOptional: jsontext.Value("null"), RawZero: jsontext.Value("null"), C: "c", Decoder: "decoder", Encoder: "encoder", CodingKeys: "keys", Tree: testRecursiveTree{Children: []testRecursiveTree{{Children: []testRecursiveTree{{}}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := "o"
-	full, err := jsonv2.Marshal(testJSONWire{Omitted: &text, Container: &map[string]int{"x": 2}, ZeroList: testAlwaysNonzeroList{1}, RawOptional: json.RawMessage("1"), RawZero: json.RawMessage(`{"a":1}`), Emptyable: testJSONEmptyable{Note: "n"}, Numbers: testJSONNumbers{I8: -8, I16: -16, U: 7, U8: 255, U16: 65535, U32: 4294967295, F32: 1.5}, Any: "x", Meta: map[string]any{"k": 1}})
+	full, err := json.Marshal(testJSONWire{Omitted: &text, Container: &map[string]int{"x": 2}, ZeroList: testAlwaysNonzeroList{1}, RawOptional: jsontext.Value("1"), RawZero: jsontext.Value(`{"a":1}`), Emptyable: testJSONEmptyable{Note: "n"}, Numbers: testJSONNumbers{I8: -8, I16: -16, U: 7, U8: 255, U16: 65535, U32: 4294967295, F32: 1.5}, Any: "x", Meta: map[string]any{"k": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +482,7 @@ func testJSONWireClients(t *testing.T) {
 		cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
 		root := generate(t, TypeScript, cfg)
 		proto := "special"
-		keysPayload, err := jsonv2.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
+		keysPayload, err := json.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -573,7 +572,7 @@ fun main(args: Array<String>) {
 
 func testCustomSourceClients(t *testing.T) {
 	t.Parallel()
-	payload, err := jsonv2.Marshal(testMetaEnvelope{Meta: testCustomMeta{Kind: "event", Identity: testMetaIdentity{Name: "client"}, Extra: map[string]any{"future": map[string]any{"enabled": true}}}})
+	payload, err := json.Marshal(testMetaEnvelope{Meta: testCustomMeta{Kind: "event", Identity: testMetaIdentity{Name: "client"}, Extra: map[string]any{"future": map[string]any{"enabled": true}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +686,7 @@ func testTimeClients(t *testing.T) {
 			if err := took.UnmarshalText([]byte(r.URL.Query().Get("took"))); err != nil || took != apidto.Milliseconds(-1500) {
 				t.Errorf("took = %d, %v; query %s", took, err, r.URL.RawQuery)
 			}
-			if err := jsonv2.MarshalWrite(w, &since); err != nil {
+			if err := json.MarshalWrite(w, &since); err != nil {
 				t.Errorf("encode time: %v", err)
 			}
 		case r.URL.Path == "/ticks":
@@ -695,19 +694,19 @@ func testTimeClients(t *testing.T) {
 			_, _ = w.Write([]byte("event: span\ndata: -1.5\n\ndata: 1.5\n\n"))
 		case r.URL.Path == "/list":
 			var got testTimeList
-			if err := jsonv2.UnmarshalRead(r.Body, &got); err != nil || !slices.Equal(got, wantList) {
+			if err := json.UnmarshalRead(r.Body, &got); err != nil || !slices.Equal(got, wantList) {
 				t.Errorf("list = %v, %v; want %v", got, err, wantList)
 			}
-			if err := jsonv2.MarshalWrite(w, got); err != nil {
+			if err := json.MarshalWrite(w, got); err != nil {
 				t.Errorf("encode list: %v", err)
 			}
 		case r.Method == http.MethodGet:
-			if err := jsonv2.MarshalWrite(w, []testTimeEntry{{At: apidto.UnixMilli(-1500)}}); err != nil {
+			if err := json.MarshalWrite(w, []testTimeEntry{{At: apidto.UnixMilli(-1500)}}); err != nil {
 				t.Errorf("encode entries: %v", err)
 			}
 		default:
 			var got testTimes
-			if err := jsonv2.UnmarshalRead(r.Body, &got); err != nil {
+			if err := json.UnmarshalRead(r.Body, &got); err != nil {
 				t.Errorf("decode times: %v", err)
 				http.Error(w, "invalid", http.StatusBadRequest)
 				return
@@ -717,7 +716,7 @@ func testTimeClients(t *testing.T) {
 				http.Error(w, "unexpected", http.StatusBadRequest)
 				return
 			}
-			if err := jsonv2.MarshalWrite(w, got); err != nil {
+			if err := json.MarshalWrite(w, got); err != nil {
 				t.Errorf("encode times: %v", err)
 			}
 		}
@@ -752,7 +751,7 @@ func testTimeClients(t *testing.T) {
 		}
 		return root
 	}
-	payload, err := jsonv2.Marshal(want)
+	payload, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -857,13 +856,13 @@ fun main(args: Array<String>) = runBlocking {
 // fields are optional (presence) or required.
 func testMCPClients(t *testing.T) {
 	t.Parallel()
-	params, err := jsonv2.Marshal(struct {
+	params, err := json.Marshal(struct {
 		Meta mcpschematest.RequestMeta `json:"_meta"`
 	}{Meta: mcpschematest.RequestMeta{ProtocolVersion: "2026-07-28", ClientInfo: mcpschematest.Implementation{Name: "client", Version: "1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := jsonv2.Marshal(mcpschematest.JSONRPCRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: mcpschematest.MethodDiscovery, Params: params})
+	request, err := json.Marshal(mcpschematest.JSONRPCRequest{JSONRPC: "2.0", ID: jsontext.Value("1"), Method: mcpschematest.MethodDiscovery, Params: params})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -877,7 +876,7 @@ func testMCPClients(t *testing.T) {
 			root := t.TempDir()
 			typ := reflect.TypeFor[mcpschematest.JSONRPCRequest]()
 			cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, KotlinPackage: "mcpcheck", ExtraSeeds: []reflect.Type{reflect.TypeFor[mcpschematest.JSONRPCNotification](), reflect.TypeFor[mcpschematest.RequestMeta](), reflect.TypeFor[mcpschematest.ServerDiscoverResult]()},
-				SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[json.RawMessage](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}, {Type: reflect.TypeFor[any](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}},
+				SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[jsontext.Value](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}, {Type: reflect.TypeFor[any](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}},
 				ErrorModel:   apispec.ClientErrorModel{TypeName: "JSONRPCResponse", TSCodeExpr: `String(err.error?.code ?? "UNKNOWN")`, TSMessageExpr: `err.error?.message ?? ""`, TSDetailsExpr: "undefined", KTCodeExpr: `err.error?.code?.toString() ?: "UNKNOWN"`, KTMessageExpr: `err.error?.message ?: ""`, KTDetailsExpr: "null", SwiftCodeExpr: `String(errResp.error?.code ?? 0)`, SwiftMessageExpr: `errResp.error?.message ?? ""`, SwiftDetailsExpr: "nil"},
 				Routes:       []apispec.Route{{Name: "mcp", Method: "POST", Path: "", Req: typ, Resp: reflect.TypeFor[mcpschematest.JSONRPCResponse](), HeadersArg: true}},
 			}
@@ -917,7 +916,7 @@ func testMCPClients(t *testing.T) {
 					return
 				}
 				var request mcpschematest.JSONRPCRequest
-				if err := jsonv2.UnmarshalRead(r.Body, &request); err != nil {
+				if err := json.UnmarshalRead(r.Body, &request); err != nil {
 					t.Errorf("decode request: %v", err)
 					http.Error(w, "invalid", http.StatusBadRequest)
 					return
@@ -925,14 +924,14 @@ func testMCPClients(t *testing.T) {
 				var params struct {
 					Meta mcpschematest.RequestMeta `json:"_meta"`
 				}
-				if err := jsonv2.Unmarshal(request.Params, &params); err != nil || request.JSONRPC != "2.0" || request.Method != mcpschematest.MethodDiscovery || len(request.ID) == 0 || string(request.ID) == "null" || params.Meta.ProtocolVersion != "2026-07-28" || params.Meta.ClientInfo.Name == "" {
+				if err := json.Unmarshal(request.Params, &params); err != nil || request.JSONRPC != "2.0" || request.Method != mcpschematest.MethodDiscovery || len(request.ID) == 0 || string(request.ID) == "null" || params.Meta.ProtocolVersion != "2026-07-28" || params.Meta.ClientInfo.Name == "" {
 					t.Errorf("invalid request: %#v, params %#v, err %v", request, params, err)
 					http.Error(w, "request", http.StatusBadRequest)
 					return
 				}
 				if r.Header.Get("Accept") == "text/event-stream" {
 					w.Header().Set("Content-Type", "text/event-stream")
-					payload, err := jsonv2.Marshal(mcpschematest.JSONRPCNotification{JSONRPC: "2.0", Method: "notification"})
+					payload, err := json.Marshal(mcpschematest.JSONRPCNotification{JSONRPC: "2.0", Method: "notification"})
 					if err != nil {
 						t.Error(err)
 						return
@@ -948,7 +947,7 @@ func testMCPClients(t *testing.T) {
 					<-r.Context().Done()
 					return
 				}
-				if err := jsonv2.MarshalWrite(w, mcpschematest.JSONRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpschematest.ServerDiscoverResult{Instructions: "ready"}}); err != nil {
+				if err := json.MarshalWrite(w, mcpschematest.JSONRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpschematest.ServerDiscoverResult{Instructions: "ready"}}); err != nil {
 					t.Error(err)
 				}
 			}))
@@ -1244,7 +1243,7 @@ func testTypedQueryClients(t *testing.T) {
 						e := apidto.Error[testGeneratedErrorCode]{Status: http.StatusBadRequest, Code: testGeneratedCodeBadRequest, Message: "bad item", Details: map[string]any{"id": "x"}, Cause: errors.New("internal")}
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(e.Status)
-						if err := jsonv2.MarshalWrite(w, e.Response(r.Header.Get("X-Request-ID"))); err != nil {
+						if err := json.MarshalWrite(w, e.Response(r.Header.Get("X-Request-ID"))); err != nil {
 							t.Errorf("encode error: %v", err)
 						}
 					})).ServeHTTP(w, r)
@@ -1263,7 +1262,7 @@ func testTypedQueryClients(t *testing.T) {
 							http.Error(w, "bad header", http.StatusBadRequest)
 							return
 						}
-						if err := jsonv2.MarshalWrite(w, testRootBytes{0, 1, 255}); err != nil {
+						if err := json.MarshalWrite(w, testRootBytes{0, 1, 255}); err != nil {
 							t.Errorf("encode bytes: %v", err)
 						}
 						return
@@ -1284,13 +1283,13 @@ func testTypedQueryClients(t *testing.T) {
 						value = new([]testSDKEvent)
 					}
 					if r.Method == http.MethodPost {
-						if err := jsonv2.UnmarshalRead(r.Body, value); err != nil {
+						if err := json.UnmarshalRead(r.Body, value); err != nil {
 							t.Errorf("root body: %v", err)
 							http.Error(w, "invalid", http.StatusBadRequest)
 							return
 						}
 					}
-					if err := jsonv2.MarshalWrite(w, value); err != nil {
+					if err := json.MarshalWrite(w, value); err != nil {
 						t.Errorf("encode root: %v", err)
 					}
 					return
@@ -1314,7 +1313,7 @@ func testTypedQueryClients(t *testing.T) {
 				switch {
 				case r.URL.Path == "/reuse":
 					var body map[string]any
-					if err := jsonv2.UnmarshalRead(r.Body, &body); err != nil {
+					if err := json.UnmarshalRead(r.Body, &body); err != nil {
 						t.Errorf("decode reuse body: %v", err)
 						http.Error(w, "bad body", http.StatusBadRequest)
 						return
@@ -1334,7 +1333,7 @@ func testTypedQueryClients(t *testing.T) {
 					}
 				case r.Method == http.MethodPost:
 					var body testSDKEvent
-					if err := jsonv2.UnmarshalRead(r.Body, &body); err != nil || body.Kind != "request" || r.Header.Get("X-Test") != "expected" {
+					if err := json.UnmarshalRead(r.Body, &body); err != nil || body.Kind != "request" || r.Header.Get("X-Test") != "expected" {
 						t.Errorf("body/headers: %v, %+v, %v", err, body, r.Header)
 						http.Error(w, "bad body", http.StatusBadRequest)
 						return

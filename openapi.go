@@ -3,8 +3,8 @@
 package apisdkgen
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"net/http"
@@ -36,14 +36,14 @@ type openAPIInfo struct {
 // openAPIPathItem holds one operation per HTTP method. CONNECT has no fixed
 // field and uses additionalOperations.
 type openAPIPathItem struct {
-	Get                  *openAPIOperation            `json:"get,omitempty"`
-	Put                  *openAPIOperation            `json:"put,omitempty"`
-	Post                 *openAPIOperation            `json:"post,omitempty"`
-	Delete               *openAPIOperation            `json:"delete,omitempty"`
-	Options              *openAPIOperation            `json:"options,omitempty"`
-	Head                 *openAPIOperation            `json:"head,omitempty"`
-	Patch                *openAPIOperation            `json:"patch,omitempty"`
-	Trace                *openAPIOperation            `json:"trace,omitempty"`
+	Get                  *openAPIOperation            `json:"get,omitzero"`
+	Put                  *openAPIOperation            `json:"put,omitzero"`
+	Post                 *openAPIOperation            `json:"post,omitzero"`
+	Delete               *openAPIOperation            `json:"delete,omitzero"`
+	Options              *openAPIOperation            `json:"options,omitzero"`
+	Head                 *openAPIOperation            `json:"head,omitzero"`
+	Patch                *openAPIOperation            `json:"patch,omitzero"`
+	Trace                *openAPIOperation            `json:"trace,omitzero"`
 	AdditionalOperations map[string]*openAPIOperation `json:"additionalOperations,omitempty"`
 }
 
@@ -80,7 +80,7 @@ type openAPIOperation struct {
 	Tags        []string                    `json:"tags,omitempty"`
 	Description string                      `json:"description,omitempty"`
 	Parameters  []openAPIParameter          `json:"parameters,omitempty"`
-	RequestBody *openAPIRequestBody         `json:"requestBody,omitempty"`
+	RequestBody *openAPIRequestBody         `json:"requestBody,omitzero"`
 	Responses   map[string]*openAPIResponse `json:"responses"`
 }
 
@@ -88,7 +88,7 @@ type openAPIParameter struct {
 	Name        string      `json:"name"`
 	In          string      `json:"in"`
 	Description string      `json:"description,omitempty"`
-	Required    bool        `json:"required,omitempty"`
+	Required    bool        `json:"required,omitzero"`
 	Schema      *jsonSchema `json:"schema"`
 }
 
@@ -107,8 +107,8 @@ type openAPIResponse struct {
 // openAPIMediaType describes a complete JSON value with Schema or each item of
 // a sequential media type, such as text/event-stream, with ItemSchema.
 type openAPIMediaType struct {
-	Schema     *jsonSchema `json:"schema,omitempty"`
-	ItemSchema *jsonSchema `json:"itemSchema,omitempty"`
+	Schema     *jsonSchema `json:"schema,omitzero"`
+	ItemSchema *jsonSchema `json:"itemSchema,omitzero"`
 }
 
 type openAPIComponents struct {
@@ -220,14 +220,11 @@ func (o *openAPIDocument[C]) write(path, version string, out *preparedOutput) er
 		}
 		item.set(method, op)
 	}
-	var b bytes.Buffer
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	e.SetIndent("", "  ")
-	if err := e.Encode(root); err != nil {
+	data, err := json.Marshal(root, jsontext.WithIndent("  "), json.Deterministic(true))
+	if err != nil {
 		return err
 	}
-	return out.write(path, b.String())
+	return out.write(path, string(data)+"\n")
 }
 
 // errorResponses returns a component response per configured error status, or
@@ -324,45 +321,38 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 type jsonSchema struct {
 	Ref string `json:"$ref,omitempty"`
 	// Type is a JSON type name, or a list of names when the value admits null.
-	Type                 any                    `json:"type,omitempty"`
+	Type                 any                    `json:"type,omitzero"`
 	Format               string                 `json:"format,omitempty"`
-	Minimum              *int                   `json:"minimum,omitempty"`
-	Maximum              *int                   `json:"maximum,omitempty"`
+	Minimum              *int                   `json:"minimum,omitzero"`
+	Maximum              *int                   `json:"maximum,omitzero"`
 	Pattern              string                 `json:"pattern,omitempty"`
 	ContentEncoding      string                 `json:"contentEncoding,omitempty"`
 	ContentMediaType     string                 `json:"contentMediaType,omitempty"`
-	ContentSchema        *jsonSchema            `json:"contentSchema,omitempty"`
+	ContentSchema        *jsonSchema            `json:"contentSchema,omitzero"`
 	Const                string                 `json:"const,omitempty"`
 	Enum                 []string               `json:"enum,omitempty"`
 	Description          string                 `json:"description,omitempty"`
-	Items                *jsonSchema            `json:"items,omitempty"`
-	MinItems             *int                   `json:"minItems,omitempty"`
-	MaxItems             *int                   `json:"maxItems,omitempty"`
+	Items                *jsonSchema            `json:"items,omitzero"`
+	MinItems             *int                   `json:"minItems,omitzero"`
+	MaxItems             *int                   `json:"maxItems,omitzero"`
 	Properties           map[string]*jsonSchema `json:"properties,omitempty"`
 	Required             []string               `json:"required,omitempty"`
-	AdditionalProperties *jsonSchema            `json:"additionalProperties,omitempty"`
-	PropertyNames        *jsonSchema            `json:"propertyNames,omitempty"`
+	AdditionalProperties *jsonSchema            `json:"additionalProperties,omitzero"`
+	PropertyNames        *jsonSchema            `json:"propertyNames,omitzero"`
 	AllOf                []*jsonSchema          `json:"allOf,omitempty"`
 	AnyOf                []*jsonSchema          `json:"anyOf,omitempty"`
 	OneOf                []*jsonSchema          `json:"oneOf,omitempty"`
 
 	// raw is a configured SpecialType.JSONSchema, emitted verbatim.
-	raw json.RawMessage
+	raw jsontext.Value
 }
 
-// MarshalJSON emits a configured raw schema verbatim and otherwise the fields,
-// without HTML escaping so descriptions stay readable.
-func (s *jsonSchema) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo emits a configured raw schema verbatim and otherwise the fields.
+func (s *jsonSchema) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if s.raw != nil {
-		return s.raw, nil
+		return enc.WriteValue(s.raw)
 	}
-	var b bytes.Buffer
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	if err := e.Encode((*jsonSchemaFields)(s)); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+	return json.MarshalEncode(enc, (*jsonSchemaFields)(s))
 }
 
 // orNull extends s to admit null: a type list for an inline typed schema,
@@ -394,11 +384,11 @@ func (s *jsonSchema) withDescription(doc string) *jsonSchema {
 	return &jsonSchema{AllOf: []*jsonSchema{s}, Description: doc}
 }
 
-// jsonSchemaFields marshals a jsonSchema's fields without its MarshalJSON method.
+// jsonSchemaFields marshals a jsonSchema's fields without its MarshalJSONTo method.
 type jsonSchemaFields jsonSchema
 
 // isEmptyJSONObject reports whether s is the JSON object {}.
 func isEmptyJSONObject(s string) bool {
-	var m map[string]json.RawMessage
+	var m map[string]jsontext.Value
 	return json.Unmarshal([]byte(s), &m) == nil && m != nil && len(m) == 0
 }

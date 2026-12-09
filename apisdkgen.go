@@ -20,7 +20,8 @@ package apisdkgen
 
 import (
 	_ "embed"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -547,7 +548,7 @@ func (p *preparedPackage) generateManifests() error {
 			exports["./"+version.name+"/*"] = "./" + version.name + "/*.ts"
 		}
 		pkg := typeScriptPackage{Name: strings.ToLower(p.api.name), Private: true, Type: "module", Exports: exports}
-		data, err := json.MarshalIndent(pkg, "", "  ")
+		data, err := json.Marshal(pkg, jsontext.WithIndent("  "), json.Deterministic(true))
 		if err != nil {
 			return err
 		}

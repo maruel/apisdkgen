@@ -3,7 +3,8 @@
 package apisdkgen
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"io/fs"
@@ -71,7 +72,7 @@ type testOpenAPIItem struct {
 	Labels  map[string]string `json:"labels,omitempty"`
 	Origin  *testOpenAPIBase  `json:"origin,omitempty"`
 	Blob    []byte            `json:"blob,omitempty"`
-	Meta    json.RawMessage   `json:"meta,omitzero"`
+	Meta    jsontext.Value    `json:"meta,omitzero"`
 	Updated apidto.Time       `json:"updated"`
 	// Expires is null without an expiry.
 	Expires *apidto.Time    `json:"expires"`
@@ -806,7 +807,7 @@ func testGeneratePackage(t *testing.T) {
 			{Code: testGeneratedCodeBadRequest, Status: 400},
 		},
 		SpecialTypes: []apispec.SpecialType{
-			{Type: reflect.TypeFor[json.RawMessage](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s", JSONSchema: `{"type": "object", "description": "Free-form <metadata>."}`},
+			{Type: reflect.TypeFor[jsontext.Value](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s", JSONSchema: `{"type": "object", "description": "Free-form <metadata>."}`},
 		},
 		ClientScopes: []apispec.ClientScope{{Name: "workspace", PathPrefix: "/workspaces/{ws}", Parameter: "ws"}},
 		Routes: []apispec.Route{

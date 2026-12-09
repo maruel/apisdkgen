@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -601,7 +601,7 @@ func sortCanonical(list []any) {
 
 // canonicalJSON encodes a decoded JSON value; maps encode with sorted keys.
 func canonicalJSON(v any) string {
-	data, err := json.Marshal(v)
+	data, err := json.Marshal(v, json.Deterministic(true))
 	if err != nil {
 		// Values decoded from JSON always encode.
 		panic(err)

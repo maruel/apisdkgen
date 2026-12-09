@@ -3,12 +3,10 @@
 package apisdkgen
 
 import (
-	"bytes"
 	"cmp"
 	"encoding"
-	"encoding/json"
 	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -150,14 +148,11 @@ func (s *StorageSchema) render() (string, []timeUse, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	var b bytes.Buffer
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	e.SetIndent("", "  ")
-	if err := e.Encode(&jsonSchemaDocument[*jsonSchema]{Schema: jsonSchemaDialect, Defs: defs}); err != nil {
+	data, err := json.Marshal(&jsonSchemaDocument[*jsonSchema]{Schema: jsonSchemaDialect, Defs: defs}, jsontext.WithIndent("  "), json.Deterministic(true))
+	if err != nil {
 		return "", nil, err
 	}
-	return b.String(), times, nil
+	return string(data) + "\n", times, nil
 }
 
 // checkTimes rejects each use of time.Time that the released schema old,
@@ -319,7 +314,7 @@ func hasSpecial(specials []apispec.SpecialType, t reflect.Type) bool {
 // go-toml/v2 calls only text codecs by default.
 func customCodec(format apispec.Format, t reflect.Type) bool {
 	if format == apispec.JSON {
-		return jsonMarshals(t) || implementsAny(t, reflect.TypeFor[encoding.TextUnmarshaler](), reflect.TypeFor[jsonv2.Unmarshaler](), reflect.TypeFor[jsonv2.UnmarshalerFrom]())
+		return jsonMarshals(t) || implementsAny(t, reflect.TypeFor[encoding.TextUnmarshaler](), reflect.TypeFor[json.Unmarshaler](), reflect.TypeFor[json.UnmarshalerFrom]())
 	}
 	return implementsAny(t, reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextUnmarshaler]())
 }
@@ -327,7 +322,7 @@ func customCodec(format apispec.Format, t reflect.Type) bool {
 // jsonMarshals reports whether encoding/json/v2 encodes t, or a pointer to t,
 // with its own methods.
 func jsonMarshals(t reflect.Type) bool {
-	return implementsAny(t, reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextAppender](), reflect.TypeFor[jsonv2.Marshaler](), reflect.TypeFor[jsonv2.MarshalerTo]())
+	return implementsAny(t, reflect.TypeFor[encoding.TextMarshaler](), reflect.TypeFor[encoding.TextAppender](), reflect.TypeFor[json.Marshaler](), reflect.TypeFor[json.MarshalerTo]())
 }
 
 // implementsAny reports whether t or a pointer to t implements one of ifaces.
@@ -340,7 +335,7 @@ func implementsAny(t reflect.Type, ifaces ...reflect.Type) bool {
 // t or *t, receives the null. A built-in is decoded natively instead.
 func decodesOwnNull(t reflect.Type) bool {
 	p := reflect.PointerTo(t)
-	return !hasSpecial(jsonBuiltins, t) && (p.Implements(reflect.TypeFor[jsonv2.Unmarshaler]()) || p.Implements(reflect.TypeFor[jsonv2.UnmarshalerFrom]()))
+	return !hasSpecial(jsonBuiltins, t) && (p.Implements(reflect.TypeFor[json.Unmarshaler]()) || p.Implements(reflect.TypeFor[json.UnmarshalerFrom]()))
 }
 
 // storageFields returns the fields of struct t that format reads.

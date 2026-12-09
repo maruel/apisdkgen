@@ -61,6 +61,7 @@ func TestConfig(t *testing.T) {
 				{"validator without TypeScript validation", special(func(s *SpecialType) { s.TSValidator = "check" }), `SpecialTypes[0]: TSValidator requires TypeScript source, a valid name, and TSValidate`},
 				{"schema is not an object", special(func(s *SpecialType) { s.JSONSchema = `[]` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
 				{"schema is null", special(func(s *SpecialType) { s.JSONSchema = `null` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
+				{"schema repeats a member", special(func(s *SpecialType) { s.JSONSchema = `{"type": "string", "type": "number"}` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
 				{"nil dependency", special(func(s *SpecialType) { s.Dependencies = []reflect.Type{nil} }), `SpecialTypes[0]: Dependencies[0] must not be nil`},
 				{"apidto.Time", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[apidto.Time]()}} }, `SpecialTypes[0]: apidto.Time is built in`},
 				{"invalid scope name", func(c *Config[string]) { c.ClientScopes = []ClientScope{{Name: "bad-name"}} }, `ClientScopes[0]: invalid name "bad-name"`},

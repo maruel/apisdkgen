@@ -1,23 +1,23 @@
 // Package mcpschematest supplies JSON-RPC wire types for generated-client integration tests.
 package mcpschematest
 
-import "encoding/json"
+import "encoding/json/jsontext"
 
 type Method string
 
 const MethodDiscovery Method = "server/discover"
 
 type JSONRPCRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitzero"`
-	Method  Method          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
+	JSONRPC string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id,omitzero"`
+	Method  Method         `json:"method"`
+	Params  jsontext.Value `json:"params,omitempty"`
 }
 type JSONRPCResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitzero"`
-	Result  any             `json:"result,omitempty"`
-	Error   *JSONRPCError   `json:"error,omitempty"`
+	JSONRPC string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id,omitzero"`
+	Result  any            `json:"result,omitempty"`
+	Error   *JSONRPCError  `json:"error,omitempty"`
 }
 type JSONRPCError struct {
 	Code    int    `json:"code"`
@@ -42,14 +42,14 @@ type ServerDiscoverResult struct {
 }
 
 type RequiredRequest struct {
-	Version   string          `json:"jsonrpc"`
-	CallID    json.RawMessage `json:"id"`
-	Operation Method          `json:"method"`
-	Arguments json.RawMessage `json:"params"`
+	Version   string         `json:"jsonrpc"`
+	CallID    jsontext.Value `json:"id"`
+	Operation Method         `json:"method"`
+	Arguments jsontext.Value `json:"params"`
 }
 type RequiredResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Payload any             `json:"result"`
-	Error   *JSONRPCError   `json:"error,omitempty"`
+	JSONRPC string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id"`
+	Payload any            `json:"result"`
+	Error   *JSONRPCError  `json:"error,omitempty"`
 }

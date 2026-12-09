@@ -5,8 +5,8 @@ package apisdkgen
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +117,7 @@ type testStoredRow struct {
 	Value   testStoredValue         `json:"value"`
 	Seen    apidto.Time             `json:"seen"`
 	Spent   *apidto.Duration        `json:"spent"`
-	Raw     json.RawMessage         `json:"raw"`
+	Raw     jsontext.Value          `json:"raw"`
 	Code    testStoredCode          `json:"code"`
 	Octets  []testStoredOctet       `json:"octets"`
 }
@@ -204,13 +204,13 @@ func TestStorageSchema(t *testing.T) {
 					Audit:          testStoredAudit{By: "k"}, Name: "a", Note: "b", State: "done", Tags: []string{"c"},
 					Labels: map[string]string{"d": "e"}, Blob: []byte("f"), At: 2, Items: testStoredItems{{Count: 3}}, Extra: []any{nil},
 					Index: 4, Small: -5, Ratio: 0.5, Hash: [2]byte{6, 7}, ByState: map[testStoredState]int{"done": 8}, ByID: map[int64]string{-9: "g"}, Value: testStoredText("h"),
-					Raw: json.RawMessage(`{"m":[null]}`), Code: -10, Octets: []testStoredOctet{11},
+					Raw: jsontext.Value(`{"m":[null]}`), Code: -10, Octets: []testStoredOctet{11},
 					Seen: apidto.UnixMilli(1700000000123), Spent: new(apidto.Milliseconds(-1500)),
 				}
 				row.Parent = &testStoredRow{Name: "parent", State: "active"}
 				schema := generateStorage(t, schemaPath(t, t.TempDir(), testStorageSource), spec)
 				validate := storedValidator(t, schema, "testStoredRow")
-				data, err := jsonv2.Marshal(row)
+				data, err := json.Marshal(row)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -238,7 +238,7 @@ func TestStorageSchema(t *testing.T) {
 				}
 				for name := range doc.Defs["testStoredRow"].Properties {
 					schemaErr := validate(map[string]any{name: nil})
-					readErr := jsonv2.Unmarshal([]byte(`{"`+name+`":null}`), &testStoredRow{})
+					readErr := json.Unmarshal([]byte(`{"`+name+`":null}`), &testStoredRow{})
 					if (schemaErr == nil) != (readErr == nil) {
 						t.Errorf("%s: null: schema: %v; encoding/json/v2: %v", name, schemaErr, readErr)
 					}
@@ -520,7 +520,7 @@ func TestStorageSchema(t *testing.T) {
 					t.Fatal(err)
 				}
 				at := time.Date(2026, 11, 27, 12, 34, 56, 789, time.FixedZone("", -7*3600))
-				row, err := jsonv2.Marshal(testStoredTimes{At: at, List: testStoredTimeList{at}, Since: apidto.FromTime(at)})
+				row, err := json.Marshal(testStoredTimes{At: at, List: testStoredTimeList{at}, Since: apidto.FromTime(at)})
 				if err != nil {
 					t.Fatal(err)
 				}
