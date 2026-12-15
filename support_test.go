@@ -1,4 +1,4 @@
-// Tests for string constant evaluation while loading Go source documentation.
+// Tests for string constant evaluation and doc link rewriting while loading Go source documentation.
 
 package apisdkgen
 
@@ -53,6 +53,26 @@ func TestLoadDocsInDir(t *testing.T) {
 			})
 		}
 	})
+	t.Run("doc links", func(t *testing.T) {
+		t.Parallel()
+		docs, err := load(t, state+`// StateFirst is the first [State].
+const StateFirst State = "first"
+
+// Box holds a [*State] and a [time.Time].
+type Box struct {
+	// S is a [State], not map[string]Value.
+	S State
+	T string // T copies [Box.S].
+}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"Box holds a `State` and a `time.Time`.", "S is a `State`, not map[string]Value.", "T copies `Box.S`.", "StateFirst is the first `State`."}
+		got := []string{docs.typeDoc["Box"], docs.fieldDoc["Box"]["S"], docs.fieldDoc["Box"]["T"], docs.aliases[0].constants[0].doc}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("docs (-want +got):\n%s", diff)
+		}
+	})
 	t.Run("error", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct{ name, source, want string }{
@@ -67,4 +87,19 @@ func TestLoadDocsInDir(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestPlainDocLinks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ in, want string }{
+		{"[Foo], ([pkg.Bar.Baz]) and [*Foo].", "`Foo`, (`pkg.Bar.Baz`) and `Foo`."},
+		{"[encoding/json.Marshal]", "`encoding/json.Marshal`"},
+		{"map[string]Value, Box[T] and []Item", "map[string]Value, Box[T] and []Item"},
+		{"[Text](https://x), [Text][ref], `[Foo]` and [Foo]: https://x", "[Text](https://x), [Text][ref], `[Foo]` and [Foo]: https://x"},
+		{"[lower] and [notes]", "[lower] and [notes]"},
+	} {
+		if got := plainDocLinks(tc.in); got != tc.want {
+			t.Errorf("plainDocLinks(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

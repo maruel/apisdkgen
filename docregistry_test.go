@@ -105,7 +105,7 @@ type testJSONWire struct {
 	ZeroList    testAlwaysNonzeroList `json:"zeroList,omitzero"`
 	RawOptional jsontext.Value        `json:"rawOptional,omitempty"`
 	RawZero     jsontext.Value        `json:"rawZero,omitzero"`
-	Emptyable   testJSONEmptyable     `json:"emptyable,omitempty"` //nolint:modernize // encoding/json/v2 omits a struct that encodes as {}.
+	Emptyable   testJSONEmptyable     `json:"emptyable,omitempty"` // encoding/json/v2 omits a struct that encodes as {}.
 	C           string                `json:"c"`
 	Decoder     string                `json:"decoder"`
 	Encoder     string                `json:"encoder"`
@@ -161,7 +161,7 @@ type testQueryIDs []string
 
 type testQueryScalar struct{ Value string }
 type testStructOnlyQuery struct {
-	Since testQueryScalar `json:"since,omitempty" query:"since"` //nolint:modernize // Query omitempty is meaningful for mapped structs.
+	Since testQueryScalar `json:"since,omitempty" query:"since"` // Query omitempty is meaningful for mapped structs.
 }
 
 type testQueryInput struct {

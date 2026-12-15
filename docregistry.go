@@ -113,7 +113,7 @@ func loadDocsInDir[C ~string](dir string, cfg *apispec.Config[C], types []reflec
 					if name.Name == "_" {
 						continue
 					}
-					resolver.declarations[name.Name] = stringConstDecl{expr: value.Values[i], typ: value.Type, doc: valueSpecDoc(vs)}
+					resolver.declarations[name.Name] = stringConstDecl{expr: value.Values[i], typ: value.Type, doc: valueSpecDoc(gen, vs)}
 					names = append(names, name.Name)
 				}
 			}
@@ -3711,9 +3711,9 @@ func (d *docRegistry[C]) addTypeDecls(fset *token.FileSet, file *ast.File, strin
 			case *ast.StructType:
 				var doc string
 				if typeSpec.Doc != nil {
-					doc = typeSpec.Doc.Text()
+					doc = commentDoc(typeSpec.Doc)
 				} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
-					doc = genDecl.Doc.Text()
+					doc = commentDoc(genDecl.Doc)
 				}
 				fn := filepath.Base(fset.Position(typeSpec.Pos()).Filename)
 				d.typeFile[typeSpec.Name.Name] = fn
@@ -3724,9 +3724,9 @@ func (d *docRegistry[C]) addTypeDecls(fset *token.FileSet, file *ast.File, strin
 				for _, field := range t.Fields.List {
 					var fdoc string
 					if field.Doc != nil {
-						fdoc = strings.TrimSpace(field.Doc.Text())
+						fdoc = commentDoc(field.Doc)
 					} else if field.Comment != nil {
-						fdoc = strings.TrimSpace(field.Comment.Text())
+						fdoc = commentDoc(field.Comment)
 					}
 					if fdoc != "" {
 						for _, name := range field.Names {
@@ -3744,9 +3744,9 @@ func (d *docRegistry[C]) addTypeDecls(fset *token.FileSet, file *ast.File, strin
 					d.typeFile[typeSpec.Name.Name] = fn
 					var doc string
 					if typeSpec.Doc != nil {
-						doc = typeSpec.Doc.Text()
+						doc = commentDoc(typeSpec.Doc)
 					} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
-						doc = genDecl.Doc.Text()
+						doc = commentDoc(genDecl.Doc)
 					}
 					if doc = strings.TrimSpace(doc); doc != "" {
 						d.typeDoc[typeSpec.Name.Name] = doc
@@ -3758,9 +3758,9 @@ func (d *docRegistry[C]) addTypeDecls(fset *token.FileSet, file *ast.File, strin
 				d.typeFile[typeSpec.Name.Name] = fn
 				var doc string
 				if typeSpec.Doc != nil {
-					doc = typeSpec.Doc.Text()
+					doc = commentDoc(typeSpec.Doc)
 				} else if genDecl.Doc != nil && len(genDecl.Specs) == 1 {
-					doc = genDecl.Doc.Text()
+					doc = commentDoc(genDecl.Doc)
 				}
 				if doc = strings.TrimSpace(doc); doc != "" {
 					d.typeDoc[typeSpec.Name.Name] = doc

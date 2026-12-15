@@ -140,7 +140,7 @@ type testOmitEmptyBool struct {
 }
 
 type testOmitEmptyStruct struct {
-	V testOpenAPIBase `json:"v,omitempty"` //nolint:modernize // Exercise the rejected tag.
+	V testOpenAPIBase `json:"v,omitempty"` // Exercise the rejected tag.
 }
 
 type testOmitValue struct {
@@ -148,7 +148,7 @@ type testOmitValue struct {
 }
 
 type testOmitEmptyQuery struct {
-	V testOmitValue `json:"v,omitempty" query:"v"` //nolint:modernize // Query-only fields retain omitempty.
+	V testOmitValue `json:"v,omitempty" query:"v"` // Query-only fields retain omitempty.
 }
 
 type testEmptyVariant struct {

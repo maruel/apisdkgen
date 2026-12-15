@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var identifierRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -234,14 +236,81 @@ func (r *stringConstResolver) expression(expr ast.Expr) (stringConstValue, error
 	return stringConstValue{}, fmt.Errorf("unsupported expression %T", expr)
 }
 
-func valueSpecDoc(vs *ast.ValueSpec) string {
-	if vs.Doc != nil {
-		return strings.TrimSpace(vs.Doc.Text())
+// valueSpecDoc returns the documentation of vs, declared in gen: its doc
+// comment, the declaration's when vs is its only spec, or its line comment.
+func valueSpecDoc(gen *ast.GenDecl, vs *ast.ValueSpec) string {
+	switch {
+	case vs.Doc != nil:
+		return commentDoc(vs.Doc)
+	case gen.Doc != nil && len(gen.Specs) == 1:
+		return commentDoc(gen.Doc)
 	}
-	if vs.Comment != nil {
-		return strings.TrimSpace(vs.Comment.Text())
+	return commentDoc(vs.Comment)
+}
+
+// commentDoc returns the text of a Go comment group for SDK documentation,
+// with its Go doc links in plain form; see [plainDocLinks]. A nil group yields
+// "".
+func commentDoc(cg *ast.CommentGroup) string {
+	if cg == nil {
+		return ""
 	}
-	return ""
+	return plainDocLinks(strings.TrimSpace(cg.Text()))
+}
+
+// docLinkRe matches the bracketed target of a Go doc link: an optional *, an
+// optional package path, and an exported name with an optional member.
+var docLinkRe = regexp.MustCompile(`\[\*?((?:[a-z][a-z0-9_]*(?:/[A-Za-z0-9_.-]+)*\.)?[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)?)\]`)
+
+// plainDocLinks rewrites each Go doc link of doc, such as [*InputExtension] or
+// [pkg.Type.Field], as a code span without the *, `InputExtension`. Go doc
+// links name Go declarations, which SDK documentation renders as literal
+// brackets or as links in another syntax: KDoc and Markdown reference links
+// read [Name], TSDoc uses {@link Name}, and Swift uses double backticks. A code
+// span reads the same in OpenAPI Markdown, KDoc, TSDoc, and Swift.
+//
+// Like go doc, it rewrites a link only when punctuation, a space, or the
+// text's edge surrounds it, so map[string]Value and Box[T] stay. It keeps
+// Markdown links, [Text](url) and [Text][ref], and text already in a code span.
+func plainDocLinks(doc string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range docLinkRe.FindAllStringSubmatchIndex(doc, -1) {
+		if !docLinkBoundary(doc, m[0]-1, true) || !docLinkBoundary(doc, m[1], false) {
+			continue
+		}
+		b.WriteString(doc[last:m[0]])
+		b.WriteString("`" + doc[m[2]:m[3]] + "`")
+		last = m[1]
+	}
+	if last == 0 {
+		return doc
+	}
+	b.WriteString(doc[last:])
+	return b.String()
+}
+
+// docLinkBoundary reports whether the rune that ends before i, or starts at
+// i when !before, lets a link sit there: the text's edge, a space, or
+// punctuation other than a backtick. After a link, (, [, and : mark Markdown
+// links and link definitions instead.
+func docLinkBoundary(doc string, i int, before bool) bool {
+	var r rune
+	if before {
+		if i < 0 {
+			return true
+		}
+		r, _ = utf8.DecodeLastRuneInString(doc[:i+1])
+	} else {
+		if i >= len(doc) {
+			return true
+		}
+		r, _ = utf8.DecodeRuneInString(doc[i:])
+		if strings.ContainsRune("([:", r) {
+			return false
+		}
+	}
+	return r != '`' && (unicode.IsSpace(r) || unicode.IsPunct(r))
 }
 
 // formatBlockDoc formats a doc string as a /** ... */ block comment with the given indent.
