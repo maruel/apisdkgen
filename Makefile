@@ -47,11 +47,6 @@ test-deps:
 
 test update-golden: test-deps
 	@set -eu; \
-	classpath=; \
-	while IFS= read -r jar; do classpath="$$classpath$(CURDIR)/.test-deps/$$jar:"; done < "$(CURDIR)/.test-deps/kotlin-jars"; \
-	export PATH="$(CURDIR)/.test-deps/node_modules/.bin:$(CURDIR)/.test-deps/bin:$$PATH" \
-	APISDKGEN_KOTLIN_CLASSPATH="$${classpath%:}" \
-	APISDKGEN_KOTLIN_SERIALIZATION_PLUGIN="$(CURDIR)/.test-deps/kotlin/lib/kotlinx-serialization-compiler-plugin.jar"; \
 	if [ "$@" = update-golden ]; then \
 		go test -count=1 . -update; \
 		packages=$$(go list -f '{{if ne .ImportPath .Module.Path}}{{.ImportPath}}{{end}}' ./...); \

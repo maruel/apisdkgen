@@ -1388,10 +1388,8 @@ func writeSource(t *testing.T, dir, name, source string) {
 func runTypeScript(t *testing.T, dir, source string, args ...string) string {
 	writeSource(t, dir, "consumer.ts", source)
 	out := t.TempDir()
-	// #nosec G204 G702 -- Fixed compiler flags consume generated sources in private directories.
-	runCommands(t, dir, exec.CommandContext(t.Context(), "tsc", "--ignoreConfig", "--strict", "--target", "ES2022", "--module", "commonjs", "--outDir", out, "consumer.ts"))
-	// #nosec G204 G702 -- Execute the compiled private test script without a shell.
-	cmd := exec.CommandContext(t.Context(), "node", append([]string{filepath.Join(out, "consumer.js")}, args...)...)
+	runCommands(t, dir, sdkCommand(t, "tsc", "--ignoreConfig", "--strict", "--target", "ES2022", "--module", "commonjs", "--outDir", out, "consumer.ts"))
+	cmd := sdkCommand(t, "node", append([]string{filepath.Join(out, "consumer.js")}, args...)...)
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -1404,20 +1402,17 @@ func runTypeScript(t *testing.T, dir, source string, args ...string) string {
 func runKotlin(t *testing.T, dir, class string, sources []string, args ...string) {
 	cp, plugin := kotlinToolchain(t)
 	jar := filepath.Join(t.TempDir(), "runtime.jar")
-	// #nosec G204 G702 -- Fixed compiler and runtime consume generated sources and local dependencies without a shell.
 	runCommands(t, dir,
-		exec.CommandContext(t.Context(), "kotlinc", append(append([]string{"-cp", cp, "-Xplugin=" + plugin}, sources...), "-include-runtime", "-d", jar)...),
-		exec.CommandContext(t.Context(), "java", append([]string{"-cp", jar + string(os.PathListSeparator) + cp, class}, args...)...))
+		sdkCommand(t, "kotlinc", append(append([]string{"-cp", cp, "-Xplugin=" + plugin}, sources...), "-include-runtime", "-d", jar)...),
+		sdkCommand(t, "java", append([]string{"-cp", jar + string(os.PathListSeparator) + cp, class}, args...)...))
 }
 
 // runSwift compiles sources in dir into an executable and runs it.
 func runSwift(t *testing.T, dir string, sources []string, args ...string) {
-	if _, err := exec.LookPath("swiftc"); err != nil {
-		t.Skip("run make test to configure Swift")
-	}
+	skipWithoutSwift(t)
 	binary := filepath.Join(t.TempDir(), "runtime")
-	// #nosec G204 G702 -- Fixed compiler consumes generated sources and fixtures in private directories.
+	// #nosec G204 -- The binary is this test's compiled output in a private directory.
 	runCommands(t, dir,
-		exec.CommandContext(t.Context(), "swiftc", append(append([]string{"-swift-version", "5", "-parse-as-library"}, sources...), "-o", binary)...),
+		sdkCommand(t, "swiftc", append(append([]string{"-swift-version", "5", "-parse-as-library"}, sources...), "-o", binary)...),
 		exec.CommandContext(t.Context(), binary, args...))
 }

@@ -293,6 +293,7 @@ func TestAPI(t *testing.T) {
 	t.Parallel()
 	t.Run("Generate", func(t *testing.T) {
 		t.Parallel()
+		requireSDKTools(t)
 		t.Run("valid", func(t *testing.T) {
 			t.Parallel()
 			t.Run("package", testGeneratePackage)
@@ -854,31 +855,25 @@ export const clients = [v1(), v2()];
 				t.Error(err)
 			}
 		})
-		// #nosec G204 G702 -- The compiler and flags are fixed; the project is this test's generated temporary package.
-		runCommands(t, root, exec.CommandContext(t.Context(), "tsc", "--project", "ts"),
+		runCommands(t, root, sdkCommand(t, "tsc", "--project", "ts"),
 			// Neither the SSE validators nor an empty client leave unused declarations.
-			exec.CommandContext(t.Context(), "tsc", "--ignoreConfig", "--noEmit", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ES2022,DOM", "ts/v1/api.gen.ts", "ts/v2/api.gen.ts"))
+			sdkCommand(t, "tsc", "--ignoreConfig", "--noEmit", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "bundler", "--lib", "ES2022,DOM", "ts/v1/api.gen.ts", "ts/v2/api.gen.ts"))
 	})
 	t.Run("Kotlin", func(t *testing.T) {
 		cp, plugin := kotlinToolchain(t)
-		// #nosec G204 G702 -- Compiler dependencies are explicit local test inputs; no shell is used.
-		runCommands(t, root, exec.CommandContext(t.Context(), "kotlinc", "-cp", cp, "-Xplugin="+plugin, filepath.Join("kotlin", "src"), "-d", filepath.Join(t.TempDir(), "sdk.jar")))
+		runCommands(t, root, sdkCommand(t, "kotlinc", "-cp", cp, "-Xplugin="+plugin, filepath.Join("kotlin", "src"), "-d", filepath.Join(t.TempDir(), "sdk.jar")))
 	})
 	t.Run("Swift", func(t *testing.T) {
-		if _, err := exec.LookPath("swiftc"); err != nil {
-			t.Skip("run make test to configure Swift")
-		}
+		skipWithoutSwift(t)
 		for _, target := range []string{"FixtureSDKV1", "FixtureSDKV2"} {
 			dir := filepath.Join(root, "swift", "Sources", target)
 			args := []string{"-swift-version", "5", "-parse-as-library", "-emit-library", "-o", filepath.Join(t.TempDir(), "lib.so"), "ApiClient.swift", "Types.swift"}
 			if runtime.GOOS == "linux" {
 				args = append(args, swiftTransport(t))
 			}
-			// #nosec G204 -- Fixed compiler flags consume generated source and the repository's Linux transport fixture.
-			runCommands(t, dir, exec.CommandContext(t.Context(), "swiftc", args...))
+			runCommands(t, dir, sdkCommand(t, "swiftc", args...))
 		}
-		// #nosec G204 G702 -- Swift parses this test's generated temporary package without a shell.
-		cmd := exec.CommandContext(t.Context(), "swift", "package", "--package-path", filepath.Join(root, "swift"), "dump-package")
+		cmd := sdkCommand(t, "swift", "package", "--package-path", filepath.Join(root, "swift"), "dump-package")
 		data, err := cmd.Output()
 		if err != nil {
 			t.Fatal(err)
@@ -1331,17 +1326,97 @@ func discoveryConfig(seed reflect.Type) apispec.Config[testGeneratedErrorCode] {
 func compileTypes(t *testing.T, lang Language, root string) {
 	switch lang {
 	case TypeScript:
-		runCommands(t, filepath.Join(root, "ts", "v1"), exec.CommandContext(t.Context(), "tsc", "--ignoreConfig", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--noEmit", "--target", "ES2022", "types.gen.ts", "api.gen.ts"))
+		runCommands(t, filepath.Join(root, "ts", "v1"), sdkCommand(t, "tsc", "--ignoreConfig", "--strict", "--noUnusedLocals", "--noUnusedParameters", "--noEmit", "--target", "ES2022", "types.gen.ts", "api.gen.ts"))
 	case Kotlin:
 		cp, plugin := kotlinToolchain(t)
-		// #nosec G204 G702 -- Compiler dependencies are explicit local test inputs; no shell is used.
-		runCommands(t, filepath.Join(root, "kotlin", "src", "main", "kotlin", "fixture"), exec.CommandContext(t.Context(), "kotlinc", "-cp", cp, "-Xplugin="+plugin, "Types.kt", "-d", filepath.Join(t.TempDir(), "types.jar")))
+		runCommands(t, filepath.Join(root, "kotlin", "src", "main", "kotlin", "fixture"), sdkCommand(t, "kotlinc", "-cp", cp, "-Xplugin="+plugin, "Types.kt", "-d", filepath.Join(t.TempDir(), "types.jar")))
 	case Swift:
-		if _, err := exec.LookPath("swiftc"); err != nil {
-			t.Skip("run make test to configure Swift")
+		skipWithoutSwift(t)
+		runCommands(t, filepath.Join(root, "swift", "Sources", "FixtureSDKV1"), sdkCommand(t, "swiftc", "-swift-version", "5", "-parse-as-library", "-emit-library", "Types.swift", "-o", filepath.Join(t.TempDir(), "types.so")))
+	}
+}
+
+// testDeps is where make test-deps installs the pinned SDK toolchains.
+const testDeps = ".test-deps"
+
+// sdkTool returns the path of the named toolchain command: the copy that make
+// test-deps pins, else the one in PATH, else "".
+func sdkTool(name string) string {
+	for _, d := range []string{filepath.Join(testDeps, "node_modules", ".bin"), filepath.Join(testDeps, "bin")} {
+		if st, err := os.Stat(filepath.Join(d, name)); err == nil && !st.IsDir() {
+			p, err := filepath.Abs(filepath.Join(d, name))
+			if err == nil {
+				return p
+			}
 		}
-		// #nosec G204 -- Fixed compiler flags consume generated source in a private directory.
-		runCommands(t, filepath.Join(root, "swift", "Sources", "FixtureSDKV1"), exec.CommandContext(t.Context(), "swiftc", "-swift-version", "5", "-parse-as-library", "-emit-library", "Types.swift", "-o", filepath.Join(t.TempDir(), "types.so")))
+	}
+	p, _ := exec.LookPath(name)
+	return p
+}
+
+// sdkCommand returns the command that runs the named toolchain command with
+// args; see [sdkTool]. It fails the test when the command is missing.
+func sdkCommand(t *testing.T, name string, args ...string) *exec.Cmd {
+	p := sdkTool(name)
+	if p == "" {
+		t.Fatalf("%s is missing; run make test-deps", name)
+	}
+	// #nosec G204 -- A pinned or PATH compiler runs on this test's generated sources without a shell.
+	return exec.CommandContext(t.Context(), p, args...)
+}
+
+// skipWithoutSwift skips the test where swiftc is missing: make test-deps
+// installs Swift on Linux only.
+func skipWithoutSwift(t *testing.T) {
+	if sdkTool("swiftc") == "" {
+		t.Skip("swiftc is missing; run make test-deps to install it")
+	}
+}
+
+// kotlinJars returns the classpath and serialization plugin that make test-deps
+// pins for the Kotlin tests. A missing one is "".
+func kotlinJars() (classpath, plugin string) {
+	if b, err := os.ReadFile(filepath.Join(testDeps, "kotlin-jars")); err == nil {
+		var jars []string
+		for j := range strings.FieldsSeq(string(b)) {
+			if p, err := filepath.Abs(filepath.Join(testDeps, j)); err == nil {
+				jars = append(jars, p)
+			}
+		}
+		classpath = strings.Join(jars, string(os.PathListSeparator))
+	}
+	p := filepath.Join(testDeps, "kotlin", "lib", "kotlinx-serialization-compiler-plugin.jar")
+	if _, err := os.Stat(p); err == nil {
+		plugin, _ = filepath.Abs(p)
+	}
+	return classpath, plugin
+}
+
+// kotlinToolchain returns the Kotlin classpath and serialization plugin; see
+// [kotlinJars]. It fails the test when either is missing.
+func kotlinToolchain(t *testing.T) (classpath, plugin string) {
+	classpath, plugin = kotlinJars()
+	if classpath == "" || plugin == "" {
+		t.Fatal("the Kotlin jars are missing; run make test-deps")
+	}
+	return classpath, plugin
+}
+
+// requireSDKTools fails the test at once, naming everything missing, unless
+// the TypeScript and Kotlin toolchains that compile the generated SDKs are
+// available. Swift stays optional; see [skipWithoutSwift].
+func requireSDKTools(t *testing.T) {
+	var missing []string
+	for _, n := range []string{"tsc", "node", "kotlinc", "java"} {
+		if sdkTool(n) == "" {
+			missing = append(missing, n)
+		}
+	}
+	if cp, p := kotlinJars(); cp == "" || p == "" {
+		missing = append(missing, "Kotlin jars")
+	}
+	if len(missing) != 0 {
+		t.Fatalf("missing %s; run make test-deps", strings.Join(missing, ", "))
 	}
 }
 
@@ -1353,20 +1428,6 @@ func runCommands(t *testing.T, dir string, cmds ...*exec.Cmd) {
 			t.Fatalf("%s: %v\n%s", cmd.Args, err, out)
 		}
 	}
-}
-
-// kotlinToolchain returns the classpath and serialization plugin that make
-// test configures, and skips when they are absent.
-func kotlinToolchain(t *testing.T) (classpath, plugin string) {
-	classpath = os.Getenv("APISDKGEN_KOTLIN_CLASSPATH")
-	if classpath == "" {
-		t.Skip("run make test to configure Kotlin dependencies")
-	}
-	plugin = os.Getenv("APISDKGEN_KOTLIN_SERIALIZATION_PLUGIN")
-	if plugin == "" {
-		t.Fatal("APISDKGEN_KOTLIN_SERIALIZATION_PLUGIN is required")
-	}
-	return classpath, plugin
 }
 
 // swiftTransport returns the Linux URLSession byte transport fixture.
