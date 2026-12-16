@@ -45,15 +45,13 @@ verify: custom-gcl
 test-deps:
 	@./scripts/install_test_deps.py
 
-test update-golden: test-deps
-	@set -eu; \
-	if [ "$@" = update-golden ]; then \
-		go test -count=1 . -update; \
-		packages=$$(go list -f '{{if ne .ImportPath .Module.Path}}{{.ImportPath}}{{end}}' ./...); \
-		[ -z "$$packages" ] || go test -count=1 $$packages; \
-	else \
-		go test -count=1 ./...; \
-	fi
+test: test-deps
+	go test ./...
+
+# Only the root package defines -update.
+update-golden: test-deps
+	go test -count=1 . -update
+	go test -count=1 $$(go list -f '{{if ne .ImportPath .Module.Path}}{{.ImportPath}}{{end}}' ./...)
 
 git-hooks:
 	@./scripts/install-git-hooks.sh
