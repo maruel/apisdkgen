@@ -298,6 +298,53 @@ func TestAPI(t *testing.T) {
 			t.Parallel()
 			t.Run("package", testGeneratePackage)
 			t.Run("clients", testGeneratedClients)
+			t.Run("OpenAPINegotiation", func(t *testing.T) {
+				t.Parallel()
+				item := reflect.TypeFor[testOpenAPIBase]()
+				v := NewVersion("v1", ".", apispec.Config[string]{
+					SDKPackagePaths: []string{item.PkgPath()},
+					Routes: []apispec.Route{
+						{Name: "write", Method: http.MethodPost, Path: "/write", Req: item, Resp: item, NegotiateContent: true},
+						{Name: "read", Method: http.MethodGet, Path: "/read", Resp: item, NegotiateContent: true},
+						{Name: "events", Path: "/events", IsSSE: true, Resp: item, NegotiateContent: true},
+						{Name: "legacy", Method: http.MethodPost, Path: "/legacy", Req: item, Resp: item},
+					},
+				})
+				root := filepath.Join(t.TempDir(), "sdk")
+				api := NewAPI(root, "Negotiation", v)
+				api.Languages = []Language{TypeScript}
+				if err := api.Generate(); err != nil {
+					t.Fatal(err)
+				}
+				var doc openAPIObject
+				data := readTree(t, root)["API.v1.openapi.json"]
+				if err := json.Unmarshal([]byte(data), &doc); err != nil {
+					t.Fatal(err)
+				}
+				for _, tc := range []struct {
+					operation *openAPIOperation
+					statuses  []string
+				}{
+					{doc.Paths["/write"].Post, []string{"406", "415"}},
+					{doc.Paths["/read"].Get, []string{"406"}},
+					{doc.Paths["/events"].Get, []string{"406"}},
+					{doc.Paths["/legacy"].Post, nil},
+				} {
+					var got []string
+					for _, status := range []string{"406", "415"} {
+						if res := tc.operation.Responses[status]; res != nil {
+							got = append(got, status)
+							media := res.Content["application/json"]
+							if media == nil || media.Schema == nil || media.Schema.Ref != "#/components/schemas/ErrorResponse" {
+								t.Errorf("%s status %s does not describe the standard error envelope", tc.operation.OperationID, status)
+							}
+						}
+					}
+					if !slices.Equal(got, tc.statuses) {
+						t.Errorf("%s negotiation statuses = %v, want %v", tc.operation.OperationID, got, tc.statuses)
+					}
+				}
+			})
 			t.Run("type discovery", func(t *testing.T) {
 				t.Parallel()
 				// Each target accepts every recursive or colliding layout listed for it.

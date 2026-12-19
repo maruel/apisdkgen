@@ -273,6 +273,10 @@ type Route struct {
 	// Query tags on fields hidden from JSON are invalid.
 	Query      reflect.Type
 	HeadersArg bool
+	// NegotiateContent documents content negotiation enforced by the server
+	// for this route. OpenAPI adds 406 for an unacceptable success media
+	// type and, when Req is set, 415 for an unsupported payload media type.
+	NegotiateContent bool
 }
 
 // Validate checks the route's metadata independently of any selected output.

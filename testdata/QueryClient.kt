@@ -6,13 +6,21 @@ import kotlinx.coroutines.runBlocking
 
 fun main(args: Array<String>) = runBlocking {
     val http = okhttp3.OkHttpClient()
-    val client = ApiClient(baseURL = args[0], httpClient = http)
+    val client = ApiClient(baseURL = args[0], tokenProvider = { "fixture" }, httpClient = http)
     try {
         val query = testQueryInputQuery(limit = 0, unread = false, text = "a +&雪", ids = "a,b", maybe = null, extra = "ignored")
         check(client.list("full", query).kind == "listed")
         check(client.list("blank", query.copy(text = "")).kind == "listed")
         check(client.list("empty", testQueryInputQuery(extra = "ignored")).kind == "listed")
         check(client.update(query, testSDKEvent(kind = "request"), mapOf("X-Test" to "expected")).kind == "listed")
+        check(client.emptyPost().kind == "listed")
+        check(client.overrideHeaders(testSDKEvent(kind = "request"), mapOf(
+            "accept" to "application/vnd.fixture.response+json",
+            "content-type" to "application/vnd.fixture.request+json",
+            "x-request-id" to "caller id",
+            "idempotency-key" to "\"caller key\"",
+            "authorization" to "Bearer ignored",
+        )).kind == "listed")
         check(client.reuse(query, testQueryInput(limit = null, unread = null, text = null, ids = null, extra = "body")).kind == "listed")
         check(client.rootArray().isEmpty())
         check(client.queryOnlyEmpty(testStructOnlyQueryQuery()).kind == "listed")
@@ -31,7 +39,7 @@ fun main(args: Array<String>) = runBlocking {
             check(e.statusCode == 429 && e.code == testGeneratedErrorCode.Other("UNKNOWN") && e.message == "rate limit exceeded\n" && e.retryAfter == "7" && Regex("[A-Za-z0-9_-]{22}").matches(e.requestId ?: ""))
         }
         try {
-            client.failed(mapOf("X-Request-ID" to "caller id"))
+            client.failed(mapOf("x-request-id" to "caller id"))
             error("error response was not rejected")
         } catch (e: ApiException) {
             check(e.statusCode == 400 && e.code == testGeneratedErrorCode.BadRequest && e.message == "bad item" && e.details?.get("id") == kotlinx.serialization.json.JsonPrimitive("x") && e.retryAfter == null && !e.requestId.isNullOrEmpty() && e.requestId != "caller id")
@@ -42,6 +50,10 @@ fun main(args: Array<String>) = runBlocking {
         check(client.eventsReconnecting(query).first().kind == "listed")
         check(client.namedEvents(query).first().kind == "listed")
         check(client.namedEventsReconnecting(query).first().kind == "listed")
+        check(client.stream("/events/empty", method = "POST") { it }.first() == "listed")
+        check(client.stream("/events/json", method = "POST", body = """{"kind":"request"}""") { it }.first() == "listed")
+        check(client.stream("/events/write", method = "POST", body = """{"kind":"request"}""",
+            headers = mapOf("content-type" to "application/vnd.fixture.request+json")) { it }.first() == "listed")
     } finally {
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()

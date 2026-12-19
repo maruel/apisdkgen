@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -231,10 +230,7 @@ func (o *openAPIDocument[C]) write(path, version string, out *preparedOutput) er
 // a default response when no error codes are configured, and the operation
 // responses that reference them by status.
 func (o *openAPIDocument[C]) errorResponses() (components, refs map[string]*openAPIResponse) {
-	var content map[string]*openAPIMediaType
-	if name := clientErrorModel(o.d.cfg).TypeName; o.schemas[name] != nil {
-		content = map[string]*openAPIMediaType{"application/json": {Schema: &jsonSchema{Ref: "#/components/schemas/" + name}}}
-	}
+	content := o.errorContent()
 	if len(o.d.cfg.ErrorCodes) == 0 {
 		desc := o.d.cfg.ErrorDoc
 		if desc == "" {
@@ -243,19 +239,14 @@ func (o *openAPIDocument[C]) errorResponses() (components, refs map[string]*open
 		return map[string]*openAPIResponse{"error": {Description: desc, Content: content}},
 			map[string]*openAPIResponse{"default": {Ref: "#/components/responses/error"}}
 	}
-	var statuses []int
 	codes := map[int][]string{}
 	for _, e := range o.d.cfg.ErrorCodes {
-		if _, ok := codes[e.Status]; !ok {
-			statuses = append(statuses, e.Status)
-		}
 		codes[e.Status] = append(codes[e.Status], "`"+string(e.Code)+"`")
 	}
-	slices.Sort(statuses)
-	components = make(map[string]*openAPIResponse, len(statuses))
-	refs = make(map[string]*openAPIResponse, len(statuses))
-	for _, status := range statuses {
-		desc := "Error codes: " + strings.Join(codes[status], ", ") + "."
+	components = make(map[string]*openAPIResponse, len(codes))
+	refs = make(map[string]*openAPIResponse, len(codes))
+	for status, names := range codes {
+		desc := "Error codes: " + strings.Join(names, ", ") + "."
 		if o.d.cfg.ErrorDoc != "" {
 			desc += "\n\n" + o.d.cfg.ErrorDoc
 		}
@@ -264,6 +255,13 @@ func (o *openAPIDocument[C]) errorResponses() (components, refs map[string]*open
 		refs[strconv.Itoa(status)] = &openAPIResponse{Ref: "#/components/responses/" + name}
 	}
 	return components, refs
+}
+
+func (o *openAPIDocument[C]) errorContent() map[string]*openAPIMediaType {
+	if name := clientErrorModel(o.d.cfg).TypeName; o.schemas[name] != nil {
+		return map[string]*openAPIMediaType{"application/json": {Schema: &jsonSchema{Ref: "#/components/schemas/" + name}}}
+	}
+	return nil
 }
 
 func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, error) {
@@ -314,6 +312,14 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 		op.Responses["200"] = &openAPIResponse{Description: "Success.", Content: map[string]*openAPIMediaType{"application/json": {Schema: resp}}}
 	}
 	maps.Copy(op.Responses, o.errorRefs)
+	if r.NegotiateContent {
+		if op.Responses["406"] == nil {
+			op.Responses["406"] = &openAPIResponse{Description: "No offered success media type is acceptable.", Content: o.errorContent()}
+		}
+		if r.Req != nil && op.Responses["415"] == nil {
+			op.Responses["415"] = &openAPIResponse{Description: "The request body media type is unsupported.", Content: o.errorContent()}
+		}
+	}
 	return op, nil
 }
 

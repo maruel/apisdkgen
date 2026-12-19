@@ -1159,7 +1159,7 @@ var (
 )
 
 // testTypedQueryClients sends typed queries, container roots, and byte roots
-// from each generated client to one server that checks the encoded request.
+// from each generated client to a server that checks request encoding and headers.
 func testTypedQueryClients(t *testing.T) {
 	t.Parallel()
 	for _, lang := range []Language{Kotlin, Swift, TypeScript} {
@@ -1176,6 +1176,8 @@ func testTypedQueryClients(t *testing.T) {
 				Routes: []apispec.Route{
 					{Name: "list", Method: "GET", Path: "/items/{queryPath}", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent]()},
 					{Name: "update", Method: "POST", Path: "/items", Query: reflect.TypeFor[testQueryInput](), Req: reflect.TypeFor[testSDKEvent](), Resp: reflect.TypeFor[testSDKEvent](), HeadersArg: true},
+					{Name: "emptyPost", Method: "POST", Path: "/empty", Resp: reflect.TypeFor[testSDKEvent]()},
+					{Name: "overrideHeaders", Method: "POST", Path: "/override", Req: reflect.TypeFor[testSDKEvent](), Resp: reflect.TypeFor[testSDKEvent](), HeadersArg: true},
 					{Name: "reuse", Method: "POST", Path: "/reuse", Query: reflect.TypeFor[testQueryInput](), Req: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent]()},
 					{Name: "rootList", Method: "POST", Path: "/root-list", Req: reflect.TypeFor[testRootList](), Resp: reflect.TypeFor[testRootList]()},
 					{Name: "rootMap", Method: "POST", Path: "/root-map", Req: reflect.TypeFor[testRootMap](), Resp: reflect.TypeFor[testRootMap]()},
@@ -1216,13 +1218,48 @@ func testTypedQueryClients(t *testing.T) {
 			var idsMu sync.Mutex
 			ids := map[string]struct{}{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				wantAccept := []string{"application/json"}
+				var wantContentType []string
+				if r.Method == http.MethodPost && r.URL.Path != "/empty" && r.URL.Path != "/events/empty" {
+					wantContentType = []string{"application/json"}
+				}
+				if strings.HasPrefix(r.URL.Path, "/events") {
+					wantAccept = []string{"text/event-stream"}
+				}
+				if r.URL.Path == "/override" {
+					wantAccept = []string{"application/vnd.fixture.response+json"}
+				}
+				if r.URL.Path == "/override" || r.URL.Path == "/events/write" {
+					wantContentType = []string{"application/vnd.fixture.request+json"}
+				}
+				for name, want := range (http.Header{
+					"Accept":        wantAccept,
+					"Content-Type":  wantContentType,
+					"Authorization": {"Bearer fixture"},
+				}) {
+					if got := r.Header.Values(name); !slices.Equal(want, got) {
+						t.Errorf("%s %s: %s = %q; want %q", r.Method, r.URL.Path, name, got, want)
+					}
+				}
 				// Each call carries a new X-Request-ID, and a write also a new quoted Idempotency-Key.
 				// The caller of /failed overrides the X-Request-ID with one that the server replaces.
-				if r.URL.Path == "/failed" {
-					if id := r.Header.Get("X-Request-ID"); id != "caller id" {
-						t.Errorf("%s: X-Request-ID %q; want the caller's", r.URL.Path, id)
+				switch r.URL.Path {
+				case "/failed", "/override":
+					if got := r.Header.Values("X-Request-ID"); !slices.Equal(got, []string{"caller id"}) {
+						t.Errorf("%s: X-Request-ID %q; want the caller's", r.URL.Path, got)
 					}
-				} else if !strings.HasPrefix(r.URL.Path, "/events") {
+					if r.URL.Path == "/override" {
+						if got := r.Header.Values("Idempotency-Key"); !slices.Equal(got, []string{`"caller key"`}) {
+							t.Errorf("%s: Idempotency-Key %q; want the caller's", r.URL.Path, got)
+						}
+					}
+				default:
+					if strings.HasPrefix(r.URL.Path, "/events") {
+						if got := r.Header.Values("X-Request-ID"); len(got) != 1 || !requestIDRE.MatchString(got[0]) {
+							t.Errorf("%s: X-Request-ID %q; want a 22-character base64url ID", r.URL.Path, got)
+						}
+						break
+					}
 					id, key := r.Header.Get("X-Request-ID"), r.Header.Get("Idempotency-Key")
 					write := r.Method != http.MethodGet
 					idsMu.Lock()
@@ -1232,11 +1269,29 @@ func testTypedQueryClients(t *testing.T) {
 					}
 					_, seenID := ids[id]
 					_, seenKey := ids[key]
-					if !requestIDRE.MatchString(id) || seenID || !wantKey.MatchString(key) || (write && seenKey) {
+					if len(r.Header.Values("X-Request-ID")) != 1 || !requestIDRE.MatchString(id) || seenID || !wantKey.MatchString(key) || len(r.Header.Values("Idempotency-Key")) > 1 || (write && seenKey) {
 						t.Errorf("%s %s: X-Request-ID %q, Idempotency-Key %q; want new 22-character base64url IDs, the key quoted and on writes only", r.Method, r.URL.Path, id, key)
 					}
 					ids[id], ids[key] = struct{}{}, struct{}{}
 					idsMu.Unlock()
+				}
+				switch r.URL.Path {
+				case "/empty", "/events/empty", "/events/json", "/events/write", "/override":
+					want := ""
+					if r.URL.Path != "/empty" && r.URL.Path != "/events/empty" {
+						want = `{"kind":"request"}`
+					}
+					if got, err := io.ReadAll(io.LimitReader(r.Body, int64(len(want)+1))); r.Method != http.MethodPost || err != nil || string(got) != want {
+						t.Errorf("%s %s: body %q, %v; want POST with %q", r.Method, r.URL.Path, got, err, want)
+					}
+					if strings.HasPrefix(r.URL.Path, "/events") {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = w.Write([]byte("data: listed\n\n"))
+					} else {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"kind":"listed"}`))
+					}
+					return
 				}
 				if r.URL.Path == "/failed" {
 					apidto.RequestIDHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

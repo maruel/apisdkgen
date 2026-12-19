@@ -29,7 +29,7 @@ extension URLSession {
 
 @main private struct QueryClient {
     static func main() async throws {
-        let client = ApiClient(baseURL: CommandLine.arguments[1])
+        let client = ApiClient(baseURL: CommandLine.arguments[1], tokenProvider: { "fixture" })
         let query = testQueryInputQuery(limit: 0, unread: false, text: "a +&雪", ids: "a,b", maybe: nil, extra: "ignored")
         let first = try await client.list(queryPath: "full", query: query)
         precondition(first.kind == "listed")
@@ -39,6 +39,16 @@ extension URLSession {
         precondition(empty.kind == "listed")
         let updated = try await client.update(query: query, req: testSDKEvent(kind: "request", text: nil), headers: ["X-Test": "expected"])
         precondition(updated.kind == "listed")
+        let emptyPost = try await client.emptyPost()
+        precondition(emptyPost.kind == "listed")
+        let overridden = try await client.overrideHeaders(req: testSDKEvent(kind: "request", text: nil), headers: [
+            "accept": "application/vnd.fixture.response+json",
+            "content-type": "application/vnd.fixture.request+json",
+            "x-request-id": "caller id",
+            "idempotency-key": "\"caller key\"",
+            "authorization": "Bearer ignored",
+        ])
+        precondition(overridden.kind == "listed")
         let reused = try await client.reuse(query: query, req: testQueryInput(limit: nil, unread: nil, text: nil, ids: nil, extra: "body"))
         precondition(reused.kind == "listed")
         let nilArray = try await client.rootArray()
@@ -63,7 +73,7 @@ extension URLSession {
             precondition(error.statusCode == 429 && error.code == .other("UNKNOWN") && error.message == "rate limit exceeded\n" && error.retryAfter == "7" && error.requestId.map { $0.count == 22 && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } } == true)
         }
         do {
-            _ = try await client.failed(headers: ["X-Request-ID": "caller id"])
+            _ = try await client.failed(headers: ["x-request-id": "caller id"])
             preconditionFailure("error response was not rejected")
         } catch let error as ApiError {
             precondition(error.statusCode == 400 && error.code == .BadRequest && error.message == "bad item" && error.details?["id"] == .string("x") && error.retryAfter == nil && error.requestId?.isEmpty == false && error.requestId != "caller id")

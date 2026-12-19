@@ -312,7 +312,6 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -354,7 +353,6 @@ class ApiClient(
     init { require(maxSSEEventBytes == null || maxSSEEventBytes >= 0) }
     private val baseURL: String = baseURL.trimEnd('/')
     private val json = Json { ignoreUnknownKeys = true }
-    private val jsonMediaType = "application/json".toMediaType()
     private val secureRandom = java.security.SecureRandom()
 `)
 	if hasTypedQueries(d.cfg) {
@@ -378,13 +376,14 @@ class ApiClient(
     private suspend inline fun <reified T> request(method: String, path: String, body: String? = null, headers: Map<String, String> = emptyMap(), crossinline decode: (String) -> T = { json.decodeFromString<T>(it) }): T {
         val url = "$baseURL$path"
         val needsBody = method in listOf("POST", "PUT", "PATCH")
-        val requestBody = body?.toRequestBody(jsonMediaType)
-            ?: if (needsBody) "".toRequestBody(jsonMediaType) else null
+        // OkHttp replaces the request header when the body declares its own media type.
+        val requestBody = body?.toRequestBody() ?: if (needsBody) "".toRequestBody() else null
         val request = Request.Builder()
             .url(url)
             .method(method, requestBody)
-            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
             .apply {
+                if (body != null) header("Content-Type", "application/json")
                 header("X-Request-ID", randomID())
                 if (method != "GET" && method != "HEAD") header("Idempotency-Key", "\"${randomID()}\"")
                 headers.forEach { (name, value) -> header(name, value) }
@@ -464,8 +463,8 @@ class ApiClient(
 
     /** Opens a cold event stream, decoding each data frame with the supplied function. */
     fun <T> stream(path: String, method: String = "GET", body: String? = null, headers: Map<String, String> = emptyMap(), decode: (String) -> T): Flow<T> = callbackFlow {
-        val requestBody = body?.toRequestBody(jsonMediaType)
-            ?: if (method in listOf("PATCH", "POST", "PROPPATCH", "PUT", "REPORT")) "".toRequestBody(null) else null
+        val requestBody = body?.toRequestBody()
+            ?: if (method in listOf("PATCH", "POST", "PROPPATCH", "PUT", "REPORT")) "".toRequestBody() else null
         val request = Request.Builder()
             .url("$baseURL$path")
             .header("Accept", "text/event-stream")
@@ -978,7 +977,13 @@ public final class ApiClient {
     private func request<T: Decodable>(_ method: String, path: String, body: Data? = nil, headers: [String: String] = [:]) async throws -> T {
         var req = URLRequest(url: URL(string: baseURL + path)!)
         req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+        } else if ["POST", "PUT", "PATCH"].contains(method) {
+            req.httpBody = Data()
+        }
         req.setValue(Self.randomID(), forHTTPHeaderField: "X-Request-ID")
         if method != "GET" && method != "HEAD" {
             req.setValue("\"\(Self.randomID())\"", forHTTPHeaderField: "Idempotency-Key")
@@ -989,11 +994,6 @@ public final class ApiClient {
         req.timeoutInterval = 60
         if let token = tokenProvider?() {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        if let body {
-            req.httpBody = body
-        } else if ["POST", "PUT", "PATCH"].contains(method) {
-            req.httpBody = Data()
         }
         let (data, response) = try await urlSession.data(for: req)
         let httpResponse = response as! HTTPURLResponse
@@ -1919,20 +1919,29 @@ function randomID(): string {
     signal.throwIfAborted();
     // A new X-Request-ID for each call and, on a write, a new Idempotency-Key, which a retry
     // resending this request keeps, so the server can recognize a repeated write.
-    const ids: Record<string, string> = { "X-Request-ID": randomID() };
-    if (method !== "GET" && method !== "HEAD") ids["Idempotency-Key"] = ` + "`\"${randomID()}\"`" + `;
-    const init: RequestInit = { method, headers: { "Content-Type": "application/json", ...ids, ...headers }, signal };
+    const requestHeaders: Record<string, string> = { Accept: "application/json", "X-Request-ID": randomID() };
+    if (method !== "GET" && method !== "HEAD") requestHeaders["Idempotency-Key"] = ` + "`\"${randomID()}\"`" + `;
+    const init: RequestInit = { method, signal };
 `)
 		if encodesTime {
-			b.WriteString("    if (body !== undefined) init.body = JSON.stringify(body, encodeTime);\n")
+			b.WriteString("    const jsonBody = JSON.stringify(body, encodeTime);\n")
 		} else {
-			b.WriteString("    if (body !== undefined) init.body = JSON.stringify(body);\n")
+			b.WriteString("    const jsonBody = JSON.stringify(body);\n")
 		}
-		b.WriteString(`    const res = await fetchFn(path, init);
+		b.WriteString(`    if (jsonBody !== undefined) {
+      requestHeaders["Content-Type"] = "application/json";
+      init.body = jsonBody;
+    }
+    const byName = new globalThis.Map<string, [string, string]>();
+    for (const [name, value] of [...Object.entries(requestHeaders), ...Object.entries(headers ?? {})]) {
+      byName.set(name.toLowerCase(), [name, value]);
+    }
+    init.headers = Object.fromEntries(byName.values());
+    const res = await fetchFn(path, init);
     if (!res.ok) {
       // A body that is not the error model, such as a proxy's plain-text 429, keeps its status.
       const retryAfter = res.headers.get("Retry-After");
-      const requestId = res.headers.get("X-Request-ID") ?? new Headers(init.headers).get("X-Request-ID");
+      const requestId = res.headers.get("X-Request-ID") ?? new globalThis.Headers(init.headers).get("X-Request-ID");
       const text = await res.text();
       let e: APIError;
       try {
