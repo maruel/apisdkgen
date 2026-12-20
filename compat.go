@@ -995,7 +995,7 @@ func (b *releaseBaseline) surface(path string, parse func([]byte) (*apiSurface, 
 }
 
 func (b *releaseBaseline) git(args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // Arguments are Git subcommands and paths, never shell text.
+	cmd := exec.CommandContext(context.Background(), "git", args...)
 	cmd.Dir = b.dir
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	var stderr bytes.Buffer

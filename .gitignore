@@ -1,5 +1,7 @@
-/.custom-gcl.sha
+/.ruff_cache/
 /.test-deps/
+/.venv/
 /custom-gcl
+/custom-gcl.exe
 /go.work
 /go.work.sum

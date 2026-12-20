@@ -1,16 +1,14 @@
 # Verify the standalone Go SDK generator on pushes and pull requests.
 name: CI
-on:
-  push:
-    branches: ["**"]
-  pull_request:
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -36,3 +34,18 @@ jobs:
             printf '%s\n' 'Verification changed tracked files:' "$status" >&2
             exit 1
           fi
+
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: go
+      - uses: github/codeql-action/autobuild@v4
+      - uses: github/codeql-action/analyze@v4

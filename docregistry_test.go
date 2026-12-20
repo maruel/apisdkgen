@@ -1466,7 +1466,6 @@ func runKotlin(t *testing.T, dir, class string, sources []string, args ...string
 func runSwift(t *testing.T, dir string, sources []string, args ...string) {
 	skipWithoutSwift(t)
 	binary := filepath.Join(t.TempDir(), "runtime")
-	// #nosec G204 -- The binary is this test's compiled output in a private directory.
 	runCommands(t, dir,
 		sdkCommand(t, "swiftc", append(append([]string{"-swift-version", "5", "-parse-as-library"}, sources...), "-o", binary)...),
 		exec.CommandContext(t.Context(), binary, args...))

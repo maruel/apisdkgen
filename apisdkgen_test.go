@@ -1327,7 +1327,7 @@ func testGenerateCompatibility(t *testing.T) {
 // runGit runs a Git command in dir with a fixed identity and no user
 // configuration.
 func runGit(t *testing.T, dir string, args ...string) {
-	cmd := exec.CommandContext(t.Context(), "git", args...) //nolint:gosec // Arguments are fixed test Git commands.
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
@@ -1408,7 +1408,6 @@ func sdkCommand(t *testing.T, name string, args ...string) *exec.Cmd {
 	if p == "" {
 		t.Fatalf("%s is missing; run make test-deps", name)
 	}
-	// #nosec G204 -- A pinned or PATH compiler runs on this test's generated sources without a shell.
 	return exec.CommandContext(t.Context(), p, args...)
 }
 

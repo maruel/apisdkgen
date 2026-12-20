@@ -1,6 +1,10 @@
 # Format, verify, and test the standalone API SDK generator.
 .DEFAULT_GOAL := help
-.PHONY: custom-gcl fix git-hooks help test test-deps update-golden verify
+.DELETE_ON_ERROR:
+
+GCL := custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
+
+.PHONY: fix git-hooks help test test-deps update-golden verify
 
 help:
 	@printf '  %-14s - %s\n' 'make verify' 'Run the static checks'
@@ -10,40 +14,38 @@ help:
 	@printf '  %-14s - %s\n' 'make fix' 'Apply lint fixes, format source, and refresh the file index'
 	@printf '  %-14s - %s\n' 'make git-hooks' 'Install Git hooks'
 
-# The custom binary embeds three module plugins. Cache it by build inputs rather
-# than mtime: golangci-lint builds it in a fresh temporary module each time.
-custom-gcl:
-	@set -eu; \
-	version=$$(go list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2); \
-	config=$$(sha256sum .custom-gcl.yml | cut -d' ' -f1); \
-	key=$$(printf '%s\n' "$$config" "$$version" "$$(go env GOVERSION)" | sha256sum | cut -d' ' -f1); \
-	if [ -x custom-gcl ] && [ -f .custom-gcl.sha ] && [ "$$key" = "$$(cat .custom-gcl.sha)" ]; then exit 0; fi; \
-	go tool golangci-lint custom --version "$$version"; \
-	printf '%s\n' "$$key" > .custom-gcl.sha
+# Build the linter with its plugins.
+$(GCL): .custom-gcl.yml Makefile go.mod
+	@version=$$(go list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) && \
+		go tool golangci-lint custom --version "$$version"
 
-fix: custom-gcl
-	@# The plugin fixes only within a file; the standalone fixer also moves code
-	@# across files. It runs the version .custom-gcl.yml pins.
+fix: $(GCL)
+	@go mod tidy
+	@# The standalone fixer can move methods across files.
 	@go run github.com/maruel/methodfilecheck/cmd/methodfilecheck@$$(awk '/maruel\/methodfilecheck$$/ {getline; print $$2}' .custom-gcl.yml) -fix ./...
-	./custom-gcl run --show-stats=false --fix ./...
-	go tool golangci-lint fmt
-	@go tool shfmt -w scripts/*.sh scripts/hooks/*
+	@./$(GCL) run --show-stats=false --fix ./...
+	@./$(GCL) fmt
+	@uv run --locked ruff check --quiet --fix scripts
+	@uv run --locked ruff format scripts >/dev/null
+	@go tool shfmt -w $$(git ls-files '*.sh' 'scripts/hooks/*')
 	@python3 scripts/update_agents_file_index.py
 
-verify: custom-gcl
+# custom-gcl run also checks the gofmt and goimports formatters configured in
+# .golangci.yml.
+verify: $(GCL)
 	@go tool release check
+	@go mod tidy -diff
 	@go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-	./custom-gcl config verify
-	./custom-gcl run ./...
-	go mod tidy -diff
-	go test -run '^$$' ./...
-	@files=$$(git ls-files '*.sh' 'scripts/hooks/*'); [ -z "$$files" ] || go tool shfmt -l $$files
+	@./$(GCL) config verify
+	@./$(GCL) run --show-stats=false ./...
+	@uv run --locked ruff check --quiet scripts
+	@uv run --locked ruff format --check --quiet scripts
+	@go tool shfmt -d $$(git ls-files '*.sh' 'scripts/hooks/*')
 	@python3 scripts/lint_binaries.py
 	@python3 scripts/update_agents_file_index.py --check
-	@git diff --check
 
 test-deps:
-	@./scripts/install_test_deps.py
+	@python3 scripts/install_test_deps.py
 
 test: test-deps
 	go test ./...
