@@ -304,10 +304,10 @@ func TestAPI(t *testing.T) {
 				v := NewVersion("v1", ".", apispec.Config[string]{
 					SDKPackagePaths: []string{item.PkgPath()},
 					Routes: []apispec.Route{
-						{Name: "write", Method: http.MethodPost, Path: "/write", Req: item, Resp: item, NegotiateContent: true},
-						{Name: "read", Method: http.MethodGet, Path: "/read", Resp: item, NegotiateContent: true},
-						{Name: "events", Path: "/events", IsSSE: true, Resp: item, NegotiateContent: true},
-						{Name: "legacy", Method: http.MethodPost, Path: "/legacy", Req: item, Resp: item},
+						{Name: "write", Method: http.MethodPost, Path: "/write", Req: item, Resp: item},
+						{Name: "read", Method: http.MethodGet, Path: "/read", Resp: item},
+						{Name: "events", Path: "/events", IsSSE: true, Resp: item},
+						{Name: "legacy", Method: http.MethodPost, Path: "/legacy", Req: item, Resp: item, SkipContentNegotiation: true},
 					},
 				})
 				root := filepath.Join(t.TempDir(), "sdk")

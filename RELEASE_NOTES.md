@@ -4,11 +4,14 @@
 - Regenerate TypeScript, Kotlin, and Swift SDKs to send `Accept: application/json`
   on unary calls and `Content-Type: application/json` when sending a JSON
   payload. Header arguments override these values case-insensitively.
-- Services can opt in to request and success media type negotiation with
-  `apidto.Negotiate` after authorization and before dispatch. Set
-  `Route.NegotiateContent` for routes that enforce negotiation and regenerate
-  OpenAPI. Callers of those routes should send a supported `Content-Type` on
-  payloads and include an offered success media type in `Accept` to avoid
-  415 and 406 responses. Missing headers retain the first offered format.
+- OpenAPI now documents HTTP 406 on every route by default and HTTP 415
+  on routes with a request body (`Req`). Audit existing routes before
+  regenerating OpenAPI. Set `SkipContentNegotiation: true` in each
+  `apispec.Route` that does not enforce negotiation. If you used the
+  unreleased `NegotiateContent: true` field, remove it.
+- To enforce negotiation on the server, call `apidto.Negotiate` after
+  authorization and before dispatch. Clients should send a supported
+  `Content-Type` on payloads and include an offered success media type in
+  `Accept` to avoid 415 and 406 responses. Missing headers retain the first offered format.
   HTTP parameter names containing stars are literal, and quoted parameter
   values honor HTTP backslash escapes.

@@ -312,7 +312,7 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 		op.Responses["200"] = &openAPIResponse{Description: "Success.", Content: map[string]*openAPIMediaType{"application/json": {Schema: resp}}}
 	}
 	maps.Copy(op.Responses, o.errorRefs)
-	if r.NegotiateContent {
+	if !r.SkipContentNegotiation {
 		if op.Responses["406"] == nil {
 			op.Responses["406"] = &openAPIResponse{Description: "No offered success media type is acceptable.", Content: o.errorContent()}
 		}

@@ -33,6 +33,26 @@
           "400": {
             "$ref": "#/components/responses/error400"
           },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body media type is unsupported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "$ref": "#/components/responses/error500"
           }
@@ -57,6 +77,16 @@
           "400": {
             "$ref": "#/components/responses/error400"
           },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "$ref": "#/components/responses/error500"
           }
@@ -80,6 +110,16 @@
             },
             "400": {
               "$ref": "#/components/responses/error400"
+            },
+            "406": {
+              "description": "No offered success media type is acceptable.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                  }
+                }
+              }
             },
             "500": {
               "$ref": "#/components/responses/error500"
@@ -174,6 +214,16 @@
           "400": {
             "$ref": "#/components/responses/error400"
           },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "$ref": "#/components/responses/error500"
           }
@@ -215,6 +265,16 @@
           },
           "400": {
             "$ref": "#/components/responses/error400"
+          },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
           },
           "500": {
             "$ref": "#/components/responses/error500"
@@ -272,6 +332,16 @@
           "400": {
             "$ref": "#/components/responses/error400"
           },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "$ref": "#/components/responses/error500"
           }
@@ -315,6 +385,26 @@
           },
           "400": {
             "$ref": "#/components/responses/error400"
+          },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body media type is unsupported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
           },
           "500": {
             "$ref": "#/components/responses/error500"
