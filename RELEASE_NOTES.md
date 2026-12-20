@@ -1,6 +1,9 @@
 # Pending apisdkgen release notes
 
 - Building now requires Go 1.27.5 or later.
+- Compatibility checks accept a field or response that moves from an inline
+  schema into a named type that admits the same values, such as a `string`
+  field becoming `type Kind string`. A narrower named type still breaks.
 - Regenerate TypeScript, Kotlin, and Swift SDKs to send `Accept: application/json`
   on unary calls and `Content-Type: application/json` when sending a JSON
   payload. Header arguments override these values case-insensitively.

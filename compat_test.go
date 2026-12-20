@@ -303,6 +303,8 @@ func TestAPISurface(t *testing.T) {
 				{"route response drops one of its alternatives", document(obj{"/": obj{"get": operation("get", nil, obj{"anyOf": []any{strList, numList, obj{"type": "null"}}})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, obj{"anyOf": []any{strList, numList}})}}, obj{})},
 				{"nullable route response item narrows", document(obj{"/": obj{"get": operation("get", nil, obj{"type": []any{"array", "null"}, "items": obj{}})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, obj{"type": []any{"array", "null"}, "items": num})}}, obj{})},
 				{"response map value drops null", typed(directionResponse, at(obj{"type": "object", "additionalProperties": obj{"type": []any{"string", "null"}}})), typed(directionResponse, at(obj{"type": "object", "additionalProperties": str}))},
+				{"field moves into a named type", typed(directionBoth, at(nullStr)), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}},
+					obj{"T": object(at(obj{"anyOf": []any{ref("S"), obj{"type": "null"}}})), "S": obj{"type": "string", "description": "S."}})},
 				{"null spelling and wrappers", typed(directionBoth, testFields{"id": field(obj{"anyOf": []any{obj{"type": "null"}, ref("Other")}}, true)}),
 					typed(directionBoth, testFields{"id": field(obj{"allOf": []any{obj{"anyOf": []any{ref("Other"), obj{"type": "null", "description": "None."}}}}, "description": "ID."}, true)})},
 			} {
@@ -409,6 +411,10 @@ func TestAPISurface(t *testing.T) {
 				}},
 				{"constrained route response narrows", document(obj{"/": obj{"get": operation("get", nil, obj{"type": "integer"})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, index)}}, obj{}), []string{
 					`route GET / get: response changed from "integer" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
+				}},
+				{"field moves into a narrower named type", typed(directionBoth, at(str)), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}},
+					obj{"T": object(at(ref("S"))), "S": obj{"type": "string", "maxLength": 1}}), []string{
+					`type T: field "at" type changed from "string" to "S"`,
 				}},
 				{"error model field becomes optional", errorModel(testFields{"code": field(str, true)}), errorModel(testFields{"code": field(str, false)}), []string{
 					`type Error: field "code" became optional`,

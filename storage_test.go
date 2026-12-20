@@ -482,6 +482,18 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}()), oldSource: enumA, curSource: enumAB},
+				{name: "field moves into a named type", old: asJSON(func() reflect.Type {
+					type T struct {
+						A string `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type K string
+					type T struct {
+						A K `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
 				{name: "explicit schema default changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "default": 0}`),
 					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "default": 1}`)},
 			} {
@@ -667,6 +679,18 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}())}, `type T: field "a" type changed from "string | null" to "integer(int64) | null"`},
+				{change{name: "field moves into a named enum", old: asJSON(func() reflect.Type {
+					type T struct {
+						E string `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						E E `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), curSource: enumA}, `type T: field "e" type changed from "string | null" to "E | null"`},
 				{change{name: "explicit schema changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer"}`),
 					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "minimum": 0}`)},
 					`type testStoredTimeRow: field "at" type changed from "integer" to {"minimum":0,"type":"integer"}`},

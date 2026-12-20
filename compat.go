@@ -39,6 +39,7 @@ const jsonSchemaDialect = "https://json-schema.org/draft/2020-12/schema"
 type apiSurface struct {
 	routes map[string]*routeShape // Keyed by method, path, and operationId.
 	types  map[string]*typeShape  // Keyed by component schema name.
+	defs   map[string]any         // Canonical schema of each type, to resolve references.
 }
 
 // parseSurface reads an OpenAPI 3.2 document. It reads only OpenAPI and JSON
@@ -52,7 +53,7 @@ func parseSurface(data []byte) (*apiSurface, error) {
 	if !strings.HasPrefix(doc.OpenAPI, "3.2.") {
 		return nil, fmt.Errorf("unsupported OpenAPI version %q; want 3.2.x", doc.OpenAPI)
 	}
-	s := &apiSurface{routes: map[string]*routeShape{}, types: map[string]*typeShape{}}
+	s := &apiSurface{routes: map[string]*routeShape{}, types: map[string]*typeShape{}, defs: canonicalDefs(doc.Components.Schemas)}
 	var reqRoots, respRoots []any
 	for path, item := range doc.Paths {
 		if item == nil {
@@ -101,7 +102,7 @@ func parseStorageSurface(data []byte) (*apiSurface, error) {
 	if doc.Schema != jsonSchemaDialect {
 		return nil, fmt.Errorf("unsupported JSON Schema dialect %q; want %s", doc.Schema, jsonSchemaDialect)
 	}
-	s := &apiSurface{types: make(map[string]*typeShape, len(doc.Defs))}
+	s := &apiSurface{types: make(map[string]*typeShape, len(doc.Defs)), defs: canonicalDefs(doc.Defs)}
 	for name, raw := range doc.Defs {
 		t := newTypeShape(raw)
 		t.direction = directionRequest
@@ -113,6 +114,7 @@ func parseStorageSurface(data []byte) (*apiSurface, error) {
 // breaks lists the changes from the released surface s to cur that break
 // clients of s, following the direction each type had in s.
 func (s *apiSurface) breaks(cur *apiSurface) []string {
+	r := &refs{old: s.defs, cur: cur.defs}
 	var out []string
 	for _, key := range slices.Sorted(maps.Keys(s.routes)) {
 		o, name := s.routes[key], "route "+key
@@ -121,7 +123,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			out = append(out, name+": removed")
 			continue
 		}
-		out = o.request.appendChange(out, name+": request", &n.request)
+		out = o.request.appendChange(out, name+": request", &n.request, r)
 		for _, pk := range slices.Sorted(maps.Keys(o.params)) {
 			op := o.params[pk]
 			what := fmt.Sprintf("%s: %s parameter %q", name, op.in, op.name)
@@ -133,14 +135,14 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			if !op.required && np.required {
 				out = append(out, what+" became required")
 			}
-			out = op.schema.appendChange(out, what+" type", &np.schema)
+			out = op.schema.appendChange(out, what+" type", &np.schema, r)
 		}
 		for _, pk := range slices.Sorted(maps.Keys(n.params)) {
 			if np := n.params[pk]; np.required && o.params[pk] == nil {
 				out = append(out, fmt.Sprintf("%s: required %s parameter %q added", name, np.in, np.name))
 			}
 		}
-		out = o.response.appendResponseChange(out, name+": response", &n.response)
+		out = o.response.appendResponseChange(out, name+": response", &n.response, r)
 		if o.sse != n.sse {
 			out = append(out, fmt.Sprintf("%s: SSE changed from %q to %q", name, strconv.FormatBool(o.sse), strconv.FormatBool(n.sse)))
 		}
@@ -151,7 +153,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 				out = append(out, fmt.Sprintf("%s: event %q removed", name, ev))
 				continue
 			}
-			out = oe.appendResponseChange(out, fmt.Sprintf("%s: event %q type", name, ev), &ne)
+			out = oe.appendResponseChange(out, fmt.Sprintf("%s: event %q type", name, ev), &ne, r)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.types)) {
@@ -170,16 +172,16 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			continue
 		}
 		if o.direction == directionResponse {
-			out = o.definition.appendResponseChange(out, key+": type", &n.definition)
+			out = o.definition.appendResponseChange(out, key+": type", &n.definition, r)
 		} else {
-			out = o.definition.appendChange(out, key+": type", &n.definition)
+			out = o.definition.appendChange(out, key+": type", &n.definition, r)
 		}
 		for _, v := range o.values {
 			if !slices.Contains(n.values, v) {
 				out = append(out, fmt.Sprintf("%s: value %s removed", key, v))
 			}
 		}
-		out = append(out, o.directedBreaks(key, n)...)
+		out = append(out, o.directedBreaks(key, n, r)...)
 	}
 	return out
 }
@@ -265,7 +267,7 @@ func newTypeShape(raw any) *typeShape {
 // directedBreaks applies the rules for the side that reads the released type
 // t: a writer may not lose an accepted shape, and a reader may not receive a
 // new one.
-func (t *typeShape) directedBreaks(key string, cur *typeShape) []string {
+func (t *typeShape) directedBreaks(key string, cur *typeShape, r *refs) []string {
 	clientWrites := t.direction != directionResponse
 	clientReads := t.direction != directionRequest
 	responseOnly := clientReads && !clientWrites
@@ -286,7 +288,7 @@ func (t *typeShape) directedBreaks(key string, cur *typeShape) []string {
 		switch {
 		case responseOnly && o.schema.unconstrained():
 			// Clients accepted any value, null included.
-		case o.schema.canonical != n.schema.canonical && (!responseOnly || !o.schema.subsumes(&n.schema)):
+		case !o.schema.same(&n.schema, r) && (!responseOnly || !o.schema.subsumes(&n.schema, r)):
 			out = append(out, fmt.Sprintf("%s type changed from %s to %s", what, quoteLabel(o.label()), quoteLabel(n.label())))
 		case clientWrites && o.nullable && !n.nullable:
 			out = append(out, what+" no longer accepts null")
@@ -338,10 +340,21 @@ func newSchemaShape(canonical any) schemaShape {
 	return schemaShape{canonical: canonicalJSON(canonical), label: schemaLabel(canonical)}
 }
 
-// appendChange appends to out that what changed from s to cur, unless both
-// have the same canonical form.
-func (s *schemaShape) appendChange(out []string, what string, cur *schemaShape) []string {
+// same reports whether s and cur admit the same values; see [refs.same].
+func (s *schemaShape) same(cur *schemaShape, r *refs) bool {
 	if s.canonical == cur.canonical {
+		return true
+	}
+	if s.canonical == "" || cur.canonical == "" {
+		return false
+	}
+	return r.same(s.decode(), cur.decode(), 0)
+}
+
+// appendChange appends to out that what changed from s to cur, unless both
+// admit the same values.
+func (s *schemaShape) appendChange(out []string, what string, cur *schemaShape, r *refs) []string {
+	if s.same(cur, r) {
 		return out
 	}
 	return append(out, fmt.Sprintf("%s changed from %s to %s", what, quoteLabel(s.label), quoteLabel(cur.label)))
@@ -349,11 +362,11 @@ func (s *schemaShape) appendChange(out []string, what string, cur *schemaShape) 
 
 // appendResponseChange is appendChange for a schema that only clients read: a
 // change that s subsumes keeps them working.
-func (s *schemaShape) appendResponseChange(out []string, what string, cur *schemaShape) []string {
-	if s.subsumes(cur) {
+func (s *schemaShape) appendResponseChange(out []string, what string, cur *schemaShape, r *refs) []string {
+	if s.subsumes(cur, r) {
 		return out
 	}
-	return s.appendChange(out, what, cur)
+	return s.appendChange(out, what, cur, r)
 }
 
 // subsumes reports whether s admits every value of cur, as far as its
@@ -361,14 +374,14 @@ func (s *schemaShape) appendResponseChange(out []string, what string, cur *schem
 // alternative of s subsumes cur, s subsumes every alternative of cur, or s and
 // cur differ only in array items or map values that s subsumes. So a response
 // may drop null or another alternative.
-func (s *schemaShape) subsumes(cur *schemaShape) bool {
+func (s *schemaShape) subsumes(cur *schemaShape, r *refs) bool {
 	if s.canonical == cur.canonical {
 		return true
 	}
 	if s.canonical == "" || cur.canonical == "" {
 		return false
 	}
-	return subsumes(s.decode(), cur.decode())
+	return r.subsumes(s.decode(), cur.decode(), 0)
 }
 
 // unconstrained reports whether s admits every value: the empty schema, as a
@@ -521,17 +534,93 @@ func normalizeKeyword(k string, v any) any {
 	}
 }
 
-// subsumes reports whether the canonical schema o admits every value of the
-// canonical schema n; see [schemaShape.subsumes].
-func subsumes(o, n any) bool {
-	if unconstrained(o) || canonicalJSON(o) == canonicalJSON(n) {
+// maxRefDepth bounds how many references one comparison follows, so that
+// recursive definitions terminate.
+const maxRefDepth = 32
+
+// refs resolves the references of the released and current documents.
+type refs struct {
+	old, cur map[string]any
+}
+
+// deref replaces a reference by its definition when the other schema is
+// inline: o resolves in the released document and n in the current one. Two
+// references stay: the same name compares as its own type, and a different
+// name is a different type.
+func (r *refs) deref(o, n any) (od, nd any, ok bool) {
+	on, oRef := refName(o)
+	nn, nRef := refName(n)
+	switch {
+	case oRef && nRef:
+		return o, n, false
+	case oRef:
+		od, ok = r.old[on]
+		return od, n, ok
+	case nRef:
+		nd, ok = r.cur[nn]
+		return o, nd, ok
+	}
+	return o, n, false
+}
+
+// same reports whether the canonical schemas o, released, and n, current,
+// admit the same values. A named type matches the inline schema it defines,
+// so a field may move into a named type.
+func (r *refs) same(o, n any, depth int) bool {
+	if canonicalJSON(o) == canonicalJSON(n) {
 		return true
 	}
+	if depth == maxRefDepth {
+		return false
+	}
+	if o, n, ok := r.deref(o, n); ok {
+		return r.same(o, n, depth+1)
+	}
+	switch o := o.(type) {
+	case map[string]any:
+		n, ok := n.(map[string]any)
+		if !ok || len(o) != len(n) {
+			return false
+		}
+		for k, ov := range o {
+			nv, ok := n[k]
+			if !ok || !r.same(ov, nv, depth+1) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		n, ok := n.([]any)
+		if !ok || len(o) != len(n) {
+			return false
+		}
+		for i := range o {
+			if !r.same(o[i], n[i], depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// subsumes reports whether the canonical schema o admits every value of the
+// canonical schema n; see [schemaShape.subsumes].
+func (r *refs) subsumes(o, n any, depth int) bool {
+	if unconstrained(o) || r.same(o, n, depth) {
+		return true
+	}
+	if depth == maxRefDepth {
+		return false
+	}
+	if o, n, ok := r.deref(o, n); ok {
+		return r.subsumes(o, n, depth+1)
+	}
 	if list, ok := anyOf(n); ok {
-		return !slices.ContainsFunc(list, func(m any) bool { return !subsumes(o, m) })
+		return !slices.ContainsFunc(list, func(m any) bool { return !r.subsumes(o, m, depth+1) })
 	}
 	if list, ok := anyOf(o); ok {
-		return slices.ContainsFunc(list, func(m any) bool { return subsumes(m, n) })
+		return slices.ContainsFunc(list, func(m any) bool { return r.subsumes(m, n, depth+1) })
 	}
 	om, ok := o.(map[string]any)
 	nm, ok2 := n.(map[string]any)
@@ -545,16 +634,41 @@ func subsumes(o, n any) bool {
 		}
 		switch k {
 		case "additionalProperties", "items":
-			if !subsumes(ov, nv) {
+			if !r.subsumes(ov, nv, depth+1) {
 				return false
 			}
 		default:
-			if canonicalJSON(ov) != canonicalJSON(nv) {
+			if !r.same(ov, nv, depth+1) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// canonicalDefs returns the canonical schema of each definition.
+func canonicalDefs(defs map[string]any) map[string]any {
+	out := make(map[string]any, len(defs))
+	for name, raw := range defs {
+		out[name] = canonicalSchema(raw)
+	}
+	return out
+}
+
+// refName returns the definition that the canonical schema v only references.
+func refName(v any) (string, bool) {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) != 1 {
+		return "", false
+	}
+	ref, ok := m["$ref"].(string)
+	if !ok {
+		return "", false
+	}
+	if name, ok := strings.CutPrefix(ref, defsRefPrefix); ok {
+		return name, true
+	}
+	return strings.CutPrefix(ref, schemaRefPrefix)
 }
 
 // unconstrained reports whether the canonical schema v admits every value.
