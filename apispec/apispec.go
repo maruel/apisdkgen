@@ -455,6 +455,9 @@ type Storage struct {
 	Format       Format
 	Types        []reflect.Type
 	SpecialTypes []SpecialType
+	// Cache marks data that readers discard when its version differs, so a
+	// new version may replace the released one instead of being its copy.
+	Cache bool
 }
 
 // Validate checks the specification without reading the types' fields.

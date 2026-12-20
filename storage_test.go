@@ -441,6 +441,64 @@ func TestStorageSchema(t *testing.T) {
 			s := NewStorageSchema(path, tc.cur)
 			return path, s.Generate()
 		}
+		t.Run("new version", func(t *testing.T) {
+			t.Parallel()
+			item := asJSON(reflect.TypeFor[testStoredItem]())
+			// bump releases data/v1, optionally with data/v2, then removes
+			// data/v1 unless keep is set and generates data/v2 with spec.
+			bump := func(t *testing.T, spec apispec.Storage, keep, releaseNext bool) (string, error) {
+				dir := t.TempDir()
+				runGit(t, dir, "init", "-q")
+				runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
+				runGit(t, dir, "tag", "v0.1.0")
+				v1 := schemaPath(t, dir, "package v1\n")
+				generatePath(t, v1, item)
+				v2 := filepath.Join(dir, "data", "v2", "schema.json")
+				writeStorageSource(t, v2, "package v2\n")
+				if releaseNext {
+					generatePath(t, v2, item)
+				}
+				runGit(t, dir, "add", "-A")
+				runGit(t, dir, "commit", "-q", "-m", "release")
+				runGit(t, dir, "tag", "v1.0.0")
+				if !keep {
+					if err := os.RemoveAll(filepath.Dir(v1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s := NewStorageSchema(v2, spec)
+				return v2, s.Generate()
+			}
+			t.Run("valid", func(t *testing.T) {
+				t.Parallel()
+				cache := item
+				cache.Cache = true
+				for _, tc := range []struct {
+					name        string
+					spec        apispec.Storage
+					keep, ready bool
+				}{
+					{name: "copy beside the released version", spec: item, keep: true},
+					{name: "released successor retires the old version", spec: item, ready: true},
+					{name: "cache replaces its released version", spec: cache},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						t.Parallel()
+						if _, err := bump(t, tc.spec, tc.keep, tc.ready); err != nil {
+							t.Fatal(err)
+						}
+					})
+				}
+			})
+			t.Run("error", func(t *testing.T) {
+				t.Parallel()
+				path, err := bump(t, item, false, false)
+				want := "storage schema " + path + ": unreleased, while " + filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(path))), "data", "v1", "schema.json") + " released in v1.0.0 is gone; copy the released version instead of renaming it, and remove it only after a release ships its successor"
+				if err == nil || err.Error() != want {
+					t.Fatalf("Generate: %v; want %s", err, want)
+				}
+			})
+		})
 		t.Run("valid", func(t *testing.T) {
 			t.Parallel()
 			for _, tc := range []change{

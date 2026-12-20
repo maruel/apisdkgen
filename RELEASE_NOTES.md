@@ -1,6 +1,11 @@
 # Pending apisdkgen release notes
 
 - Building now requires Go 1.27.5 or later.
+- A storage schema in an unreleased `v<N>` directory now fails while a lower
+  version released in the previous tag is gone from the work tree: a new
+  storage version is a copy of the released one, not a rename. Remove the old
+  version only after a release ships its successor. Set
+  `apispec.Storage.Cache` for data that readers discard on a version mismatch.
 - Compatibility checks accept a field or response that moves from an inline
   schema into a named type that admits the same values, such as a `string`
   field becoming `type Kind string`. A narrower named type still breaks.

@@ -46,7 +46,11 @@ err := schema.Generate()
 
 `Generate` and `Verify` reject a schema that no longer accepts data written by
 the release in the previous tag, such as a removed field or a changed field
-type. A JSON schema describes what `encoding/json/v2` reads and writes with
+type. Ship such a change as a new storage version: copy `data/v1` to `data/v2`
+and keep `data/v1` for the data written in it. An unreleased `data/v2` fails
+while a released `data/v1` is gone, since that is a rename; set
+`apispec.Storage.Cache` for data that readers discard on a version mismatch.
+A JSON schema describes what `encoding/json/v2` reads and writes with
 its default options; read and write the files with it. `apispec.JSON` states
 its null rules.
 

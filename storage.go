@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,9 +57,14 @@ func NewStorageSchema(path string, spec apispec.Storage) StorageSchema {
 // A pointer admits null even when its element's explicit schema does not, so
 // turning that pointer into a value breaks. Descriptions, defaults, examples,
 // and key order never count.
-// A file absent from the tag is unreleased and may change freely; removing a
-// released file is not reported. Ship a breaking change as a new storage
-// version.
+// A file absent from the tag is unreleased and may change freely. Ship a
+// breaking change as a new storage version: copy the directory of the
+// released version, such as data/v1, to the next one, such as data/v2, and
+// keep the released one for the readers of data written in it. For a schema in
+// a directory named v<N>, an unreleased version fails when a lower released
+// version is gone from the work tree, since that is a rename; remove a version
+// only after a release ships its successor. [apispec.Storage.Cache] exempts
+// data that readers discard on a version mismatch.
 func (s *StorageSchema) Generate() error {
 	content, err := s.prepare()
 	if err != nil {
@@ -102,6 +109,9 @@ func (s *StorageSchema) prepare() (string, error) {
 	}
 	old, err := base.surface(s.path, parseStorageSurface)
 	if errors.Is(err, fs.ErrNotExist) {
+		if err := s.checkReplaced(base); err != nil {
+			return "", err
+		}
 		return content, s.checkTimes(times, nil)
 	}
 	if err != nil {
@@ -153,6 +163,62 @@ func (s *StorageSchema) render() (string, []timeUse, error) {
 		return "", nil, err
 	}
 	return string(data) + "\n", times, nil
+}
+
+// checkReplaced rejects an unreleased storage version that replaced a lower
+// released one: the released version is in the tag but not in the work tree.
+func (s *StorageSchema) checkReplaced(b *releaseBaseline) error {
+	if s.spec.Cache {
+		return nil
+	}
+	dir := filepath.Dir(s.path)
+	cur, ok := storageVersion(filepath.Base(dir))
+	if !ok {
+		return nil
+	}
+	parent, err := filepath.Rel(b.dir, filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	// Names are relative to b.dir; -z keeps them unquoted.
+	out, err := b.git("ls-tree", "-z", "--name-only", b.tag, "--", filepath.ToSlash(parent)+"/")
+	if err != nil {
+		return err
+	}
+	file := filepath.Base(s.path)
+	var gone []string
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if v, ok := storageVersion(name[strings.LastIndexByte(name, '/')+1:]); !ok || v >= cur {
+			continue
+		}
+		released := name + "/" + filepath.ToSlash(file)
+		if entry, err := b.git("ls-tree", "-z", "--name-only", b.tag, "--", released); err != nil {
+			return err
+		} else if len(entry) == 0 {
+			continue
+		}
+		local := filepath.Join(b.dir, filepath.FromSlash(released))
+		if _, err := os.Stat(local); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		gone = append(gone, local)
+	}
+	if len(gone) != 0 {
+		return fmt.Errorf("storage schema %s: unreleased, while %s released in %s is gone; copy the released version instead of renaming it, and remove it only after a release ships its successor", s.path, strings.Join(gone, ", "), b.tag)
+	}
+	return nil
+}
+
+// storageVersion parses a storage version directory name, such as v2.
+func storageVersion(name string) (int, bool) {
+	digits, ok := strings.CutPrefix(name, "v")
+	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(digits)
+	return v, err == nil
 }
 
 // checkTimes rejects each use of time.Time that the released schema old,
