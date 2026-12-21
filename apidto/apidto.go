@@ -8,8 +8,8 @@
 // [Time] and [Duration] count milliseconds; that precision is their contract
 // in every encoding. Their JSON form is the shortest decimal number of
 // seconds that holds every millisecond, such as 1700000000.123, 1.5, or 0.
-// Reading accepts any JSON number of seconds, rounds it to the nearest
-// millisecond, half away from zero, and reads null as zero. A number outside
+// [FromTime], [FromDuration], and reading round to the nearest millisecond, half
+// away from zero. Reading accepts any JSON number of seconds, and null as zero. A number outside
 // the int64 range of milliseconds, or another JSON value, is an error. The
 // text form, used by query parameters, has the same digits.
 //
@@ -65,13 +65,18 @@ func UnixMilli(ms int64) Time {
 	return Time{ms}
 }
 
-// FromTime returns t truncated to the millisecond, as [time.Time.UnixMilli]
-// does; the zero [time.Time] returns zero.
+// FromTime returns t rounded to the nearest millisecond, half away from the Unix
+// epoch, so it may be up to half a millisecond after t; the zero [time.Time]
+// returns zero.
 func FromTime(t time.Time) Time {
 	if t.IsZero() {
 		return Time{}
 	}
-	return Time{t.UnixMilli()}
+	ms := t.UnixMilli() // Rounds down.
+	if rest := t.Nanosecond() % int(time.Millisecond); rest > 500_000 || rest == 500_000 && ms >= 0 {
+		ms++
+	}
+	return Time{ms}
 }
 
 // Now returns the current time.
@@ -133,10 +138,18 @@ func Milliseconds(ms int64) Duration {
 	return Duration{ms}
 }
 
-// FromDuration returns d truncated toward zero to the millisecond, as
-// [time.Duration.Milliseconds] does.
+// FromDuration returns d rounded to the nearest millisecond, half away from
+// zero.
 func FromDuration(d time.Duration) Duration {
-	return Duration{d.Milliseconds()}
+	// Round would saturate next to the bounds of time.Duration.
+	ms := d.Milliseconds()
+	switch rest := d % time.Millisecond; {
+	case rest >= time.Millisecond/2:
+		ms++
+	case rest <= -time.Millisecond/2:
+		ms--
+	}
+	return Duration{ms}
 }
 
 // Milliseconds returns d in milliseconds.

@@ -1,6 +1,9 @@
 # Pending apisdkgen release notes
 
 - Building now requires Go 1.27.5 or later.
+- `apidto.FromTime`, `apidto.Now`, and `apidto.FromDuration` round to the
+  nearest millisecond, as reading does, instead of truncating. A converted time
+  may be up to half a millisecond after the original.
 - A storage schema in an unreleased `v<N>` directory now fails while a lower
   version released in the previous tag is gone from the work tree: a new
   storage version is a copy of the released one, not a rename. Remove the old

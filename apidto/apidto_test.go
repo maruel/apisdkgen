@@ -161,15 +161,24 @@ func TestTime(t *testing.T) {
 
 func TestFromTime(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2023, 11, 14, 22, 13, 20, 123999999, time.FixedZone("x", 3600))
-	if got := FromTime(at); got.UnixMilli() != 1700000000123-3600000 {
-		t.Errorf("FromTime(%v) = %d", at, got.UnixMilli())
-	}
-	if got := FromTime(time.UnixMilli(-1).Add(-time.Microsecond)); got.UnixMilli() != -2 {
-		t.Errorf("FromTime(before epoch) = %d, want -2", got.UnixMilli())
-	}
-	if got := FromTime(time.Time{}); !got.IsZero() {
-		t.Errorf("FromTime(zero) = %d", got.UnixMilli())
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want int64
+	}{
+		{"zero", time.Time{}, 0},
+		{"below half in another zone", time.Date(2023, 11, 14, 22, 13, 20, 123499999, time.FixedZone("x", 3600)), 1700000000123 - 3600000},
+		{"half", time.Unix(1700000000, 123500000), 1700000000124},
+		{"carries into the second", time.Unix(1, 999500000), 2000},
+		{"below half before the epoch", time.Unix(0, -1499999), -1},
+		{"half before the epoch", time.Unix(0, -1500000), -2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := FromTime(tc.at).UnixMilli(); got != tc.want {
+				t.Errorf("FromTime(%v) = %d, want %d", tc.at, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -240,9 +249,19 @@ func TestDuration(t *testing.T) {
 
 func TestFromDuration(t *testing.T) {
 	t.Parallel()
-	d := FromDuration(-1500*time.Microsecond - 1)
-	if got := d.Milliseconds(); got != -1 {
-		t.Errorf("FromDuration = %d, want -1", got)
+	for _, tc := range []struct {
+		d    time.Duration
+		want int64
+	}{
+		{1499999, 1},
+		{1500000, 2},
+		{-1499999, -1},
+		{-1500000, -2},
+		{math.MaxInt64, math.MaxInt64/1_000_000 + 1},
+	} {
+		if got := FromDuration(tc.d).Milliseconds(); got != tc.want {
+			t.Errorf("FromDuration(%d) = %d, want %d", tc.d, got, tc.want)
+		}
 	}
 }
 
