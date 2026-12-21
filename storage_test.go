@@ -552,6 +552,64 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}())},
+				{name: "field moves into a named enum", old: asJSON(func() reflect.Type {
+					type T struct {
+						E string `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type E string
+					type T struct {
+						E E `json:"e"`
+					}
+					return reflect.TypeFor[T]()
+				}()), curSource: enumA},
+				{name: "map key size narrowed", old: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int64]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int8]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
+				{name: "map key size widened", old: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int8]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						M map[int64]string `json:"m"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
+				{name: "sized integer widened", old: asJSON(func() reflect.Type {
+					type T struct {
+						A uint16 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						A uint32 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
+				{name: "explicit schema changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "minimum": 0}`),
+					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer"}`)},
+				{name: "sized integer narrowed", old: asJSON(func() reflect.Type {
+					type T struct {
+						A int64 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}()), cur: asJSON(func() reflect.Type {
+					type T struct {
+						A uint16 `json:"a"`
+					}
+					return reflect.TypeFor[T]()
+				}())},
 				{name: "explicit schema default changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "default": 0}`),
 					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "default": 1}`)},
 			} {
@@ -569,6 +627,19 @@ func TestStorageSchema(t *testing.T) {
 				runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "initial")
 				runGit(t, dir, "tag", "v1.0.0")
 				generatePath(t, schemaPath(t, dir, "package v1\n"), asJSON(reflect.TypeFor[testStoredItem]()))
+			})
+			t.Run("time.Time below a released version", func(t *testing.T) {
+				t.Parallel()
+				v1 := release(t, asJSON(reflect.TypeFor[testStoredItem]()), "package v1\n")
+				data := filepath.Dir(filepath.Dir(v1))
+				if err := os.Rename(filepath.Dir(v1), filepath.Join(data, "v2")); err != nil {
+					t.Fatal(err)
+				}
+				runGit(t, data, "add", "-A")
+				runGit(t, data, "commit", "-q", "-m", "v2 only")
+				runGit(t, data, "tag", "v2.0.0")
+				writeStorageSource(t, v1, "package v1\n")
+				generatePath(t, v1, asJSON(reflect.TypeFor[testStoredTimes]()))
 			})
 			t.Run("released time.Time kept", func(t *testing.T) {
 				t.Parallel()
@@ -737,21 +808,6 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}())}, `type T: field "a" type changed from "string | null" to "integer(int64) | null"`},
-				{change{name: "field moves into a named enum", old: asJSON(func() reflect.Type {
-					type T struct {
-						E string `json:"e"`
-					}
-					return reflect.TypeFor[T]()
-				}()), cur: asJSON(func() reflect.Type {
-					type E string
-					type T struct {
-						E E `json:"e"`
-					}
-					return reflect.TypeFor[T]()
-				}()), curSource: enumA}, `type T: field "e" type changed from "string | null" to "E | null"`},
-				{change{name: "explicit schema changed", old: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer"}`),
-					cur: withTime(asJSON(reflect.TypeFor[testStoredTimeRow]()), `{"type": "integer", "minimum": 0}`)},
-					`type testStoredTimeRow: field "at" type changed from "integer" to {"minimum":0,"type":"integer"}`},
 				{change{name: "custom codec pointer becomes a value", old: withTime(asJSON(func() reflect.Type {
 					type T struct {
 						At *testStoredTime `json:"at"`
@@ -763,17 +819,6 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}()), `{"type": "integer"}`)}, `type T: field "at" no longer accepts null`},
-				{change{name: "sized integer narrowed", old: asJSON(func() reflect.Type {
-					type T struct {
-						A uint32 `json:"a"`
-					}
-					return reflect.TypeFor[T]()
-				}()), cur: asJSON(func() reflect.Type {
-					type T struct {
-						A uint16 `json:"a"`
-					}
-					return reflect.TypeFor[T]()
-				}())}, `type T: field "a" type changed from {"maximum":4294967295,"minimum":0,"type":"integer"} | null to {"maximum":65535,"minimum":0,"type":"integer"} | null`},
 				{change{name: "byte array length changed", old: asJSON(func() reflect.Type {
 					type T struct {
 						H [2]byte `json:"h"`
@@ -796,17 +841,6 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}())}, `type T: field "m" type changed from "Record<string, integer(int64) | null> | null" to {"additionalProperties":{"anyOf":[{"format":"int64","type":"integer"},{"type":"null"}]},"propertyNames":{"format":"int64","pattern":"^-?[0-9]+$","type":"string"},"type":"object"} | null`},
-				{change{name: "map key size changed", old: asJSON(func() reflect.Type {
-					type T struct {
-						M map[int64]string `json:"m"`
-					}
-					return reflect.TypeFor[T]()
-				}()), cur: asJSON(func() reflect.Type {
-					type T struct {
-						M map[int8]string `json:"m"`
-					}
-					return reflect.TypeFor[T]()
-				}())}, `type T: field "m" type changed from {"additionalProperties":{"anyOf":[{"type":"string"},{"type":"null"}]},"propertyNames":{"format":"int64","pattern":"^-?[0-9]+$","type":"string"},"type":"object"} | null to {"additionalProperties":{"anyOf":[{"type":"string"},{"type":"null"}]},"propertyNames":{"format":"int8","pattern":"^-?[0-9]+$","type":"string"},"type":"object"} | null`},
 				{change{name: "map key enum value removed", old: asJSON(func() reflect.Type {
 					type E string
 					type T struct {

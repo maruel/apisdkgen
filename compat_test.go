@@ -257,6 +257,8 @@ func TestAPISurface(t *testing.T) {
 	opaque := obj{"description": "ISOTimestamp"}
 	num := obj{"type": "number"}
 	index := obj{"type": "integer", "minimum": 0, "maximum": 4294967295}
+	int64s := obj{"type": "integer", "format": "int64"}
+	strEnum := obj{"type": "string", "enum": []any{"a", "b"}}
 	numList := obj{"type": "array", "items": num}
 	anyList := obj{"type": "array", "items": obj{}}
 	anyMap := obj{"type": "object", "additionalProperties": obj{"description": "JSONValue"}}
@@ -305,6 +307,39 @@ func TestAPISurface(t *testing.T) {
 				{"response map value drops null", typed(directionResponse, at(obj{"type": "object", "additionalProperties": obj{"type": []any{"string", "null"}}})), typed(directionResponse, at(obj{"type": "object", "additionalProperties": str}))},
 				{"field moves into a named type", typed(directionBoth, at(nullStr)), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}},
 					obj{"T": object(at(obj{"anyOf": []any{ref("S"), obj{"type": "null"}}})), "S": obj{"type": "string", "description": "S."}})},
+				{"request string becomes an enum", typed(directionRequest, at(str)), typed(directionRequest, at(strEnum))},
+				{"shared nullable string moves into a named enum", typed(directionBoth, at(nullStr)), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}},
+					obj{"T": object(at(obj{"anyOf": []any{ref("S"), obj{"type": "null"}}})), "S": strEnum})},
+				{"named string becomes an enum", rooted(directionBoth, str), rooted(directionBoth, strEnum)},
+				{"string item becomes an enum", rooted(directionRequest, strList), rooted(directionRequest, obj{"type": "array", "items": strEnum})},
+				{"query parameter gains limits", routes(operation("create", ref("Req"), ref("Resp"), query("limit", false, int64s), query("q", false, str))),
+					routes(operation("create", ref("Req"), ref("Resp"), query("limit", false, index), query("q", false, strEnum)))},
+				{"request integer gains bounds", typed(directionRequest, at(obj{"type": "integer"})), typed(directionRequest, at(index))},
+				{"shared sized integer narrows", typed(directionBoth, at(int64s)), typed(directionBoth, at(index))},
+				{"integer bounds tighten", typed(directionBoth, at(index)), typed(directionBoth, at(obj{"type": "integer", "minimum": 1, "maximum": 10}))},
+				{"route response integer gains bounds", document(obj{"/": obj{"get": operation("get", nil, obj{"type": "integer"})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, index)}}, obj{})},
+				{"field moves into a narrower named type", typed(directionBoth, at(str)), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}},
+					obj{"T": object(at(ref("S"))), "S": obj{"type": "string", "maxLength": 1}})},
+				{"enum gains a keyword", rooted(directionRequest, obj{"type": "string", "enum": []any{"a"}}), rooted(directionRequest, obj{"type": "string", "enum": []any{"a"}, "maxLength": 1})},
+				{"object gains a keyword", rooted(directionResponse, object(id)), rooted(directionResponse, merge2(object(id), obj{"additionalProperties": false}))},
+				{"string gains length and pattern", typed(directionBoth, at(str)), typed(directionBoth, at(obj{"type": "string", "minLength": 1, "maxLength": 5, "pattern": "^a"}))},
+				{"string gains a format", typed(directionBoth, at(str)), typed(directionBoth, at(obj{"type": "string", "format": "date-time"}))},
+				{"string length tightens", typed(directionBoth, at(obj{"type": "string", "minLength": 1, "maxLength": 5})), typed(directionBoth, at(obj{"type": "string", "minLength": 2, "maxLength": 4}))},
+				{"number gains bounds", typed(directionBoth, at(num)), typed(directionBoth, at(obj{"type": "number", "minimum": 0.5, "exclusiveMaximum": 1.5}))},
+				{"double becomes a float", typed(directionBoth, at(obj{"type": "number", "format": "double"})), typed(directionBoth, at(obj{"type": "number", "format": "float"}))},
+				{"bound becomes exclusive", typed(directionBoth, at(obj{"type": "number", "minimum": 0})), typed(directionBoth, at(obj{"type": "number", "exclusiveMinimum": 0}))},
+				{"multiple tightens", typed(directionBoth, at(obj{"type": "number", "multipleOf": 0.5})), typed(directionBoth, at(obj{"type": "number", "multipleOf": 2}))},
+				{"array gains limits", typed(directionBoth, at(strList)), typed(directionBoth, at(obj{"type": "array", "items": strEnum, "minItems": 1, "maxItems": 3, "uniqueItems": true}))},
+				{"nullable item becomes an enum", typed(directionBoth, at(obj{"type": "array", "items": nullStr})), typed(directionBoth, at(obj{"type": "array", "items": obj{"anyOf": []any{strEnum, obj{"type": "null"}}}}))},
+				{"map gains limits", typed(directionBoth, at(obj{"type": "object", "additionalProperties": str})), typed(directionBoth, at(obj{"type": "object", "additionalProperties": strEnum, "propertyNames": strEnum, "maxProperties": 2}))},
+				{"bound becomes inclusive", typed(directionBoth, at(obj{"type": "number", "exclusiveMinimum": 0})), typed(directionBoth, at(obj{"type": "number", "minimum": 0}))},
+				{"string pattern changes", typed(directionBoth, at(obj{"type": "string", "pattern": "^a"})), typed(directionBoth, at(obj{"type": "string", "pattern": "^b"}))},
+				{"string length widens", typed(directionBoth, at(obj{"type": "string", "maxLength": 5})), typed(directionBoth, at(obj{"type": "string", "maxLength": 6}))},
+				{"integer range moves", typed(directionBoth, at(int64s)), typed(directionBoth, at(obj{"type": "integer", "minimum": 0}))},
+				{"integer range widens", typed(directionBoth, at(index)), typed(directionBoth, at(int64s))},
+				{"constrained string becomes an enum", typed(directionBoth, at(obj{"type": "string", "maxLength": 1})), typed(directionBoth, at(strEnum))},
+				{"enum becomes a string", typed(directionBoth, at(strEnum)), typed(directionBoth, at(str))},
+				{"field constraint changed", typed(directionResponse, testFields{"id": field(obj{"type": "string", "maxLength": 5}, true)}), typed(directionResponse, id)},
 				{"null spelling and wrappers", typed(directionBoth, testFields{"id": field(obj{"anyOf": []any{obj{"type": "null"}, ref("Other")}}, true)}),
 					typed(directionBoth, testFields{"id": field(obj{"allOf": []any{obj{"anyOf": []any{ref("Other"), obj{"type": "null", "description": "None."}}}}, "description": "ID."}, true)})},
 			} {
@@ -376,27 +411,6 @@ func TestAPISurface(t *testing.T) {
 					rooted(directionResponse, obj{"type": "object", "allOf": []any{ref("C")}, "properties": obj{"id": str}}), []string{
 						`type R: type changed from {"allOf":[{"$ref":"#/components/schemas/B"}],"properties":{"id":{"type":"string"}},"type":"object"} to {"allOf":[{"$ref":"#/components/schemas/C"}],"properties":{"id":{"type":"string"}},"type":"object"}`,
 					}},
-				{"object gains a keyword", rooted(directionResponse, object(id)), rooted(directionResponse, merge2(object(id), obj{"additionalProperties": false})), []string{
-					`type R: kind changed from "object" to "other"`,
-				}},
-				{"enum gains a keyword", rooted(directionRequest, obj{"type": "string", "enum": []any{"a"}}), rooted(directionRequest, obj{"type": "string", "enum": []any{"a"}, "maxLength": 1}), []string{
-					`type R: kind changed from "enum" to "other"`,
-				}},
-				{"field constraint changed", typed(directionResponse, testFields{"id": field(obj{"type": "string", "maxLength": 5}, true)}), typed(directionResponse, id), []string{
-					`type T: field "id" type changed from {"maxLength":5,"type":"string"} to "string"`,
-				}},
-				{"unconstrained request field narrows", typed(directionRequest, at(opaque)), typed(directionRequest, at(num)), []string{
-					`type T: field "at" type changed from "any" to "number"`,
-				}},
-				{"unconstrained shared field narrows", typed(directionBoth, at(obj{})), typed(directionBoth, at(index)), []string{
-					`type T: field "at" type changed from "any" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
-				}},
-				{"unconstrained request definition becomes an object", rooted(directionRequest, opaque), rooted(directionRequest, object(id)), []string{
-					`type R: kind changed from "other" to "object"`,
-				}},
-				{"constrained response field narrows", typed(directionResponse, at(obj{"type": "integer"})), typed(directionResponse, at(index)), []string{
-					`type T: field "at" type changed from "integer" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
-				}},
 				{"response item widens", typed(directionResponse, at(numList)), typed(directionResponse, at(anyList)), []string{
 					`type T: field "at" type changed from "number[]" to "any[]"`,
 				}},
@@ -409,12 +423,27 @@ func TestAPISurface(t *testing.T) {
 				{"request map value drops null", typed(directionRequest, at(obj{"type": "object", "additionalProperties": obj{"type": []any{"string", "null"}}})), typed(directionRequest, at(obj{"type": "object", "additionalProperties": str})), []string{
 					`type T: field "at" type changed from "Record<string, string | null>" to "Record<string, string>"`,
 				}},
-				{"constrained route response narrows", document(obj{"/": obj{"get": operation("get", nil, obj{"type": "integer"})}}, obj{}), document(obj{"/": obj{"get": operation("get", nil, index)}}, obj{}), []string{
-					`route GET / get: response changed from "integer" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
+				{"named string becomes a non-null enum", rooted(directionRequest, nullStr), rooted(directionRequest, strEnum), []string{"type R: no longer accepts null"}},
+				{"nested alternative dropped", typed(directionBoth, at(obj{"type": "array", "items": nullStr})), typed(directionBoth, at(strList)), []string{
+					`type T: field "at" type changed from "(string | null)[]" to "string[]"`,
 				}},
-				{"field moves into a narrower named type", typed(directionBoth, at(str)), document(obj{"/tasks": obj{"post": operation("create", ref("T"), ref("T"))}},
-					obj{"T": object(at(ref("S"))), "S": obj{"type": "string", "maxLength": 1}}), []string{
-					`type T: field "at" type changed from "string" to "S"`,
+				{"number becomes an integer", typed(directionBoth, at(num)), typed(directionBoth, at(int64s)), []string{
+					`type T: field "at" type changed from "number" to "integer(int64)"`,
+				}},
+				{"unconstrained request field narrows", typed(directionRequest, at(opaque)), typed(directionRequest, at(num)), []string{
+					`type T: field "at" type changed from "any" to "number"`,
+				}},
+				{"unconstrained shared field narrows", typed(directionBoth, at(obj{})), typed(directionBoth, at(index)), []string{
+					`type T: field "at" type changed from "any" to {"maximum":4294967295,"minimum":0,"type":"integer"}`,
+				}},
+				{"unconstrained request definition becomes an object", rooted(directionRequest, opaque), rooted(directionRequest, object(id)), []string{
+					`type R: kind changed from "other" to "object"`,
+				}},
+				{"map key type changed", typed(directionBoth, at(obj{"type": "object", "additionalProperties": str})), typed(directionBoth, at(obj{"type": "object", "additionalProperties": str, "propertyNames": obj{"type": "string", "format": "int64", "pattern": "^-?[0-9]+$"}})), []string{
+					`type T: field "at" type changed from "Record<string, string>" to {"additionalProperties":{"type":"string"},"propertyNames":{"format":"int64","pattern":"^-?[0-9]+$","type":"string"},"type":"object"}`,
+				}},
+				{"inline enum value removed", typed(directionBoth, at(strEnum)), typed(directionBoth, at(obj{"type": "string", "enum": []any{"a"}})), []string{
+					`type T: field "at" type changed from {"enum":["a","b"],"type":"string"} to {"enum":["a"],"type":"string"}`,
 				}},
 				{"error model field becomes optional", errorModel(testFields{"code": field(str, true)}), errorModel(testFields{"code": field(str, false)}), []string{
 					`type Error: field "code" became optional`,

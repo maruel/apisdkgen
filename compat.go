@@ -167,13 +167,17 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			// Clients accepted any value, null included.
 			continue
 		}
-		if o.kind != n.kind {
+		switch {
+		case o.kind != n.kind && r.same(o.core, n.core, o.direction == directionResponse, 0):
+			// For example, a string became an enum. That compared all but null.
+			out = append(out, (&typeShape{direction: o.direction, nullable: o.nullable}).directedBreaks(key, &typeShape{nullable: n.nullable}, r)...)
+			continue
+		case o.kind != n.kind:
 			out = append(out, fmt.Sprintf("%s: kind changed from %q to %q", key, o.kind, n.kind))
 			continue
-		}
-		if o.direction == directionResponse {
+		case o.direction == directionResponse:
 			out = o.definition.appendResponseChange(out, key+": type", &n.definition, r)
-		} else {
+		default:
 			out = o.definition.appendChange(out, key+": type", &n.definition, r)
 		}
 		for _, v := range o.values {
@@ -224,6 +228,7 @@ type typeShape struct {
 	kind       typeKind
 	direction  direction
 	nullable   bool
+	core       any         // The canonical schema without null.
 	definition schemaShape // The whole schema of kindOther, without null; empty otherwise.
 	values     []string    // Canonical JSON of each enum value other than null.
 	fields     map[string]*fieldShape
@@ -236,7 +241,7 @@ type typeShape struct {
 func newTypeShape(raw any) *typeShape {
 	core, nullable := normalizeSchema(raw)
 	m, _ := core.(map[string]any)
-	t := &typeShape{nullable: nullable}
+	t := &typeShape{nullable: nullable, core: core}
 	keys := slices.Sorted(maps.Keys(m))
 	only := func(allowed ...string) bool {
 		return len(keys) != 0 && !slices.ContainsFunc(keys, func(k string) bool { return !slices.Contains(allowed, k) })
@@ -265,8 +270,8 @@ func newTypeShape(raw any) *typeShape {
 }
 
 // directedBreaks applies the rules for the side that reads the released type
-// t: a writer may not lose an accepted shape, and a reader may not receive a
-// new one.
+// t: a writer may not lose an accepted type, and a reader may not receive a new
+// one. Constraints do not count; see [refs.same].
 func (t *typeShape) directedBreaks(key string, cur *typeShape, r *refs) []string {
 	clientWrites := t.direction != directionResponse
 	clientReads := t.direction != directionRequest
@@ -340,7 +345,7 @@ func newSchemaShape(canonical any) schemaShape {
 	return schemaShape{canonical: canonicalJSON(canonical), label: schemaLabel(canonical)}
 }
 
-// same reports whether s and cur admit the same values; see [refs.same].
+// same reports whether s and cur have the same type; see [refs.same].
 func (s *schemaShape) same(cur *schemaShape, r *refs) bool {
 	if s.canonical == cur.canonical {
 		return true
@@ -348,11 +353,11 @@ func (s *schemaShape) same(cur *schemaShape, r *refs) bool {
 	if s.canonical == "" || cur.canonical == "" {
 		return false
 	}
-	return r.same(s.decode(), cur.decode(), 0)
+	return r.same(s.decode(), cur.decode(), false, 0)
 }
 
-// appendChange appends to out that what changed from s to cur, unless both
-// admit the same values.
+// appendChange appends to out that what changed from s to cur, unless they are
+// the same.
 func (s *schemaShape) appendChange(out []string, what string, cur *schemaShape, r *refs) []string {
 	if s.same(cur, r) {
 		return out
@@ -369,11 +374,8 @@ func (s *schemaShape) appendResponseChange(out []string, what string, cur *schem
 	return s.appendChange(out, what, cur, r)
 }
 
-// subsumes reports whether s admits every value of cur, as far as its
-// unconstrained subschemas and alternatives show: s is unconstrained, an
-// alternative of s subsumes cur, s subsumes every alternative of cur, or s and
-// cur differ only in array items or map values that s subsumes. So a response
-// may drop null or another alternative.
+// subsumes is same for a schema that only clients read: an unconstrained schema
+// may also become any type, and null or another alternative may go.
 func (s *schemaShape) subsumes(cur *schemaShape, r *refs) bool {
 	if s.canonical == cur.canonical {
 		return true
@@ -381,7 +383,7 @@ func (s *schemaShape) subsumes(cur *schemaShape, r *refs) bool {
 	if s.canonical == "" || cur.canonical == "" {
 		return false
 	}
-	return r.subsumes(s.decode(), cur.decode(), 0)
+	return r.same(s.decode(), cur.decode(), true, 0)
 }
 
 // unconstrained reports whether s admits every value: the empty schema, as a
@@ -563,39 +565,123 @@ func (r *refs) deref(o, n any) (od, nd any, ok bool) {
 	return o, n, false
 }
 
-// same reports whether the canonical schemas o, released, and n, current,
-// admit the same values. A named type matches the inline schema it defines,
-// so a field may move into a named type.
-func (r *refs) same(o, n any, depth int) bool {
-	if canonicalJSON(o) == canonicalJSON(n) {
+// same reports whether the canonical schemas o, released, and n, current, have
+// the same type. Constraints do not count, whether they tighten or loosen:
+// they usually document limits that were implicit. A string enum is a
+// constrained string, but may not lose a value. A named type matches the
+// inline schema it defines. With response, n may also be any type where o is
+// unconstrained, and hold fewer alternatives than o.
+func (r *refs) same(o, n any, response bool, depth int) bool {
+	if canonicalJSON(o) == canonicalJSON(n) || response && unconstrained(o) {
 		return true
 	}
 	if depth == maxRefDepth {
 		return false
 	}
 	if o, n, ok := r.deref(o, n); ok {
-		return r.same(o, n, depth+1)
+		return r.same(o, n, response, depth+1)
 	}
-	switch o := o.(type) {
-	case map[string]any:
-		n, ok := n.(map[string]any)
-		if !ok || len(o) != len(n) {
+	oList, oAny := anyOf(o)
+	nList, nAny := anyOf(n)
+	if oAny || nAny {
+		if !oAny {
+			oList = []any{o}
+		}
+		if !nAny {
+			nList = []any{n}
+		}
+		for _, nv := range nList {
+			if !slices.ContainsFunc(oList, func(ov any) bool { return r.same(ov, nv, response, depth+1) }) {
+				return false
+			}
+		}
+		return response || !slices.ContainsFunc(oList, func(ov any) bool {
+			return !slices.ContainsFunc(nList, func(nv any) bool { return r.same(ov, nv, response, depth+1) })
+		})
+	}
+	om, ok := o.(map[string]any)
+	nm, ok2 := n.(map[string]any)
+	if !ok || !ok2 {
+		return false
+	}
+	if numericString(om) != numericString(nm) || otherLength(om, nm) || losesValue(om, nm) {
+		return false
+	}
+	for _, m := range []map[string]any{om, nm} {
+		for k := range m {
+			if !slices.Contains(constraintKeywords, k) && !r.sameKeyword(k, om, nm, response, depth+1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// constraintKeywords lists the keywords that restrict the values of a type
+// without changing it. [losesValue] compares const and enum, [numericString]
+// format, and [otherLength] pattern.
+var constraintKeywords = []string{
+	"const", "contains", "enum", "exclusiveMaximum", "exclusiveMinimum", "format",
+	"maxContains", "maxItems", "maxLength", "maxProperties", "maximum",
+	"minContains", "minItems", "minLength", "minProperties", "minimum",
+	"multipleOf", "not", "pattern", "uniqueItems",
+}
+
+// sameKeyword is [refs.same] for the keyword k, which o or n may lack.
+func (r *refs) sameKeyword(k string, o, n map[string]any, response bool, depth int) bool {
+	ov, inOld := o[k]
+	nv, inCur := n[k]
+	switch k {
+	case "additionalProperties", "items":
+		// An absent schema admits any value. False only closes an object or array
+		// whose other members are not typed.
+		if !inOld {
+			ov = map[string]any{}
+		}
+		if !inCur {
+			nv = map[string]any{}
+		}
+		if (ov == false || unconstrained(ov)) && (nv == false || unconstrained(nv)) {
+			return true
+		}
+		return r.same(ov, nv, response, depth)
+	case "propertyNames":
+		// Object keys are strings.
+		if !inOld {
+			ov = map[string]any{"type": "string"}
+		}
+		if !inCur {
+			nv = map[string]any{"type": "string"}
+		}
+		return r.same(ov, nv, response, depth)
+	}
+	if !inOld || !inCur {
+		return false
+	}
+	if canonicalJSON(ov) == canonicalJSON(nv) {
+		return true
+	}
+	switch k {
+	case "properties":
+		om, ok := ov.(map[string]any)
+		nm, ok2 := nv.(map[string]any)
+		if !ok || !ok2 || len(om) != len(nm) {
 			return false
 		}
-		for k, ov := range o {
-			nv, ok := n[k]
-			if !ok || !r.same(ov, nv, depth+1) {
+		for name, p := range om {
+			if q, ok := nm[name]; !ok || !r.same(p, q, response, depth) {
 				return false
 			}
 		}
 		return true
-	case []any:
-		n, ok := n.([]any)
-		if !ok || len(o) != len(n) {
+	case "allOf", "oneOf", "prefixItems":
+		ol, ok := ov.([]any)
+		nl, ok2 := nv.([]any)
+		if !ok || !ok2 || len(ol) != len(nl) {
 			return false
 		}
-		for i := range o {
-			if !r.same(o[i], n[i], depth+1) {
+		for i := range ol {
+			if !r.same(ol[i], nl[i], response, depth) {
 				return false
 			}
 		}
@@ -604,46 +690,43 @@ func (r *refs) same(o, n any, depth int) bool {
 	return false
 }
 
-// subsumes reports whether the canonical schema o admits every value of the
-// canonical schema n; see [schemaShape.subsumes].
-func (r *refs) subsumes(o, n any, depth int) bool {
-	if unconstrained(o) || r.same(o, n, depth) {
+// numericString reports whether the canonical schema m is a string that holds
+// a number, as the key of a map with integer keys is. Typed clients read it as
+// a number, so it is another type than a string.
+func numericString(m map[string]any) bool {
+	if m["type"] != "string" {
+		return false
+	}
+	switch m["format"] {
+	case "double", "float", "int", "int16", "int32", "int64", "int8", "uint", "uint16", "uint32", "uint64", "uint8", "uintptr":
 		return true
 	}
-	if depth == maxRefDepth {
-		return false
-	}
-	if o, n, ok := r.deref(o, n); ok {
-		return r.subsumes(o, n, depth+1)
-	}
-	if list, ok := anyOf(n); ok {
-		return !slices.ContainsFunc(list, func(m any) bool { return !r.subsumes(o, m, depth+1) })
-	}
-	if list, ok := anyOf(o); ok {
-		return slices.ContainsFunc(list, func(m any) bool { return r.subsumes(m, n, depth+1) })
-	}
-	om, ok := o.(map[string]any)
-	nm, ok2 := n.(map[string]any)
-	if !ok || !ok2 || len(om) != len(nm) {
-		return false
-	}
-	for k, ov := range om {
-		nv, ok := nm[k]
-		if !ok {
-			return false
+	return false
+}
+
+// otherLength reports whether o and n are byte arrays of different lengths, which
+// the pattern of their encoding states: these types share no value.
+func otherLength(o, n map[string]any) bool {
+	op, ok := o["pattern"]
+	np, ok2 := n["pattern"]
+	return ok && ok2 && op != np && o["contentEncoding"] != nil && n["contentEncoding"] != nil
+}
+
+// losesValue reports whether n lists values and lacks one that o lists.
+func losesValue(o, n map[string]any) bool {
+	listed := func(m map[string]any) ([]any, bool) {
+		if v, ok := m["const"]; ok {
+			return []any{v}, true
 		}
-		switch k {
-		case "additionalProperties", "items":
-			if !r.subsumes(ov, nv, depth+1) {
-				return false
-			}
-		default:
-			if !r.same(ov, nv, depth+1) {
-				return false
-			}
-		}
+		list, ok := m["enum"].([]any)
+		return list, ok
 	}
-	return true
+	ol, ok := listed(o)
+	nl, ok2 := listed(n)
+	return ok && ok2 && slices.ContainsFunc(ol, func(v any) bool {
+		want := canonicalJSON(v)
+		return !slices.ContainsFunc(nl, func(w any) bool { return canonicalJSON(w) == want })
+	})
 }
 
 // canonicalDefs returns the canonical schema of each definition.

@@ -47,16 +47,19 @@ func NewStorageSchema(path string, spec apispec.Storage) StorageSchema {
 //   - a definition: removal; a changed kind among enum, object, and other; a
 //     removed enum value; a changed definition of another schema, such as an
 //     array or a map.
-//   - a field: removal; a changed type, including its constraints such as the
-//     bounds of a sized integer, the length of an array, the key type of a
-//     map, and the whole explicit schema of a built-in type or a
-//     SpecialTypes entry; no longer accepting null.
+//   - a field: removal; a changed type, such as the key type of a map or the
+//     length of a byte array; no longer accepting null.
 //
 // The schema states what the reader accepts, as described by [apispec.JSON]
 // and [apispec.TOML], so no field is required and adding a field never breaks.
 // A pointer admits null even when its element's explicit schema does not, so
 // turning that pointer into a value breaks. Descriptions, defaults, examples,
 // and key order never count.
+//
+// Constraints do not count, as described by [API.Generate]. Go fails to decode
+// some values outside new limits, such as a number beyond a sized integer, so
+// tighten a type only when no stored value exceeds it.
+//
 // A file absent from the tag is unreleased and may change freely. Ship a
 // breaking change as a new storage version: copy the directory of the
 // released version, such as data/v1, to the next one, such as data/v2, and
@@ -64,7 +67,9 @@ func NewStorageSchema(path string, spec apispec.Storage) StorageSchema {
 // a directory named v<N>, an unreleased version fails when a lower released
 // version is gone from the work tree, since that is a rename; remove a version
 // only after a release ships its successor. [apispec.Storage.Cache] exempts
-// data that readers discard on a version mismatch.
+// data that readers discard on a version mismatch. [time.Time] is rejected in an
+// unreleased version unless the tag holds a higher one: the schema then
+// describes older data that predates [apidto.Time].
 func (s *StorageSchema) Generate() error {
 	content, err := s.prepare()
 	if err != nil {
@@ -109,8 +114,16 @@ func (s *StorageSchema) prepare() (string, error) {
 	}
 	old, err := base.surface(s.path, parseStorageSurface)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err := s.checkReplaced(base); err != nil {
+		siblings, err := s.siblings(base)
+		if err != nil {
 			return "", err
+		}
+		if err := s.checkReplaced(base.tag, siblings); err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(siblings, func(v storageSibling) bool { return v.newer }) {
+			// The schema describes data older than a released version.
+			return content, nil
 		}
 		return content, s.checkTimes(times, nil)
 	}
@@ -167,48 +180,65 @@ func (s *StorageSchema) render() (string, []timeUse, error) {
 
 // checkReplaced rejects an unreleased storage version that replaced a lower
 // released one: the released version is in the tag but not in the work tree.
-func (s *StorageSchema) checkReplaced(b *releaseBaseline) error {
+func (s *StorageSchema) checkReplaced(tag string, siblings []storageSibling) error {
 	if s.spec.Cache {
 		return nil
 	}
-	dir := filepath.Dir(s.path)
-	cur, ok := storageVersion(filepath.Base(dir))
-	if !ok {
-		return nil
-	}
-	parent, err := filepath.Rel(b.dir, filepath.Dir(dir))
-	if err != nil {
-		return err
-	}
-	// Names are relative to b.dir; -z keeps them unquoted.
-	out, err := b.git("ls-tree", "-z", "--name-only", b.tag, "--", filepath.ToSlash(parent)+"/")
-	if err != nil {
-		return err
-	}
-	file := filepath.Base(s.path)
 	var gone []string
-	for name := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
-		if v, ok := storageVersion(name[strings.LastIndexByte(name, '/')+1:]); !ok || v >= cur {
+	for _, v := range siblings {
+		if v.newer {
 			continue
 		}
-		released := name + "/" + filepath.ToSlash(file)
-		if entry, err := b.git("ls-tree", "-z", "--name-only", b.tag, "--", released); err != nil {
-			return err
-		} else if len(entry) == 0 {
-			continue
-		}
-		local := filepath.Join(b.dir, filepath.FromSlash(released))
-		if _, err := os.Stat(local); err == nil {
+		if _, err := os.Stat(v.path); err == nil {
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		gone = append(gone, local)
+		gone = append(gone, v.path)
 	}
 	if len(gone) != 0 {
-		return fmt.Errorf("storage schema %s: unreleased, while %s released in %s is gone; copy the released version instead of renaming it, and remove it only after a release ships its successor", s.path, strings.Join(gone, ", "), b.tag)
+		return fmt.Errorf("storage schema %s: unreleased, while %s released in %s is gone; copy the released version instead of renaming it, and remove it only after a release ships its successor", s.path, strings.Join(gone, ", "), tag)
 	}
 	return nil
+}
+
+// storageSibling is another released version of a storage schema.
+type storageSibling struct {
+	path  string
+	newer bool
+}
+
+// siblings lists the other versions of the schema that the tag holds, or none
+// when its directory is not named v<N>.
+func (s *StorageSchema) siblings(b *releaseBaseline) ([]storageSibling, error) {
+	dir := filepath.Dir(s.path)
+	cur, ok := storageVersion(filepath.Base(dir))
+	if !ok {
+		return nil, nil
+	}
+	parent, err := filepath.Rel(b.dir, filepath.Dir(dir))
+	if err != nil {
+		return nil, err
+	}
+	// Names are relative to b.dir; -z keeps them unquoted.
+	out, err := b.git("ls-tree", "-z", "--name-only", b.tag, "--", filepath.ToSlash(parent)+"/")
+	if err != nil {
+		return nil, err
+	}
+	var found []storageSibling
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		v, ok := storageVersion(name[strings.LastIndexByte(name, '/')+1:])
+		if !ok || v == cur {
+			continue
+		}
+		released := name + "/" + filepath.Base(s.path)
+		if entry, err := b.git("ls-tree", "-z", "--name-only", b.tag, "--", released); err != nil {
+			return nil, err
+		} else if len(entry) != 0 {
+			found = append(found, storageSibling{path: filepath.Join(b.dir, filepath.FromSlash(released)), newer: v > cur})
+		}
+	}
+	return found, nil
 }
 
 // storageVersion parses a storage version directory name, such as v2.

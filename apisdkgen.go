@@ -298,11 +298,19 @@ func NewAPI(outputDir, name string, versions ...Version) API {
 //     changed definition of another schema, such as an array, a map, or a
 //     composition. An enum holds only type and enum, and an object only type
 //     object, properties, and required; any other component is compared whole.
-//   - a property: removal; a changed type, including its constraints.
+//   - a property: removal; a changed type.
 //   - a request schema: becoming non-nullable; a property that becomes required
 //     or stops accepting null; a new required property.
 //   - a response schema: becoming nullable; a property that becomes optional or
 //     may be null.
+//
+// Constraints do not count in any direction, whether they tighten or loosen: a
+// string enum, a length, a pattern, a string format such as date-time, numeric
+// bounds and sizes, and limits on items or map keys. They usually document
+// limits that were implicit. The comparison cannot tell when a server starts to
+// reject values it accepted; ship that as a new version. A removed enum value
+// breaks, and so does a changed type, such as a number that becomes an integer
+// or a map whose string keys become integers.
 //
 // An operation's response or event payload, a response schema, a property of a
 // response schema, or an array item or map value within any of them, that was

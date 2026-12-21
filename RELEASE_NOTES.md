@@ -8,7 +8,17 @@
   `apispec.Storage.Cache` for data that readers discard on a version mismatch.
 - Compatibility checks accept a field or response that moves from an inline
   schema into a named type that admits the same values, such as a `string`
-  field becoming `type Kind string`. A narrower named type still breaks.
+  field becoming `type Kind string`.
+- Compatibility checks compare types, no longer their constraints, in API
+  requests, API responses, and storage. Adding, tightening, or loosening an
+  enum, a length, a pattern, a string format, numeric bounds or sizes, or limits
+  on items and map keys does not break. Remove such entries from
+  `AcceptBreaks`. If a server starts to reject values it accepted, or stored
+  values exceed the new limits, ship a new version yourself. A removed enum
+  value and a changed type, such as `map[string]T` becoming `map[int64]T`,
+  still break.
+- A storage schema below a released version, such as a restored `data/v3`
+  beside a released `data/v4`, may hold `time.Time`.
 - Regenerate TypeScript, Kotlin, and Swift SDKs to send `Accept: application/json`
   on unary calls and `Content-Type: application/json` when sending a JSON
   payload. Header arguments override these values case-insensitively.
