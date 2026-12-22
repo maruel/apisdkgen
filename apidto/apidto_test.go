@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -184,12 +185,17 @@ func TestFromTime(t *testing.T) {
 
 func TestNow(t *testing.T) {
 	t.Parallel()
-	before := time.Now().UnixMilli()
-	now := Now()
-	got := now.UnixMilli()
-	if after := time.Now().UnixMilli(); got < before || got > after {
-		t.Errorf("Now() = %d, want within [%d, %d]", got, before, after)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now().UnixMilli()
+		time.Sleep(500*time.Microsecond - time.Nanosecond)
+		if got := Now().UnixMilli(); got != start {
+			t.Errorf("Now() just below half a millisecond = %d, want %d", got, start)
+		}
+		time.Sleep(time.Nanosecond)
+		if got := Now().UnixMilli(); got != start+1 {
+			t.Errorf("Now() at half a millisecond = %d, want %d", got, start+1)
+		}
+	})
 }
 
 func TestDuration(t *testing.T) {
