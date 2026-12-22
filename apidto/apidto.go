@@ -1,3 +1,5 @@
+// Shared contract types: millisecond Time and Duration, JSON/TOML/text codecs, ErrorResponse, request IDs
+
 // Package apidto holds the types that API and storage contracts share.
 //
 // They are times, durations, and the error format and request IDs of REST

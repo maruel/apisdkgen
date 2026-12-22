@@ -1,3 +1,5 @@
+// Generator entry point: Generate, Verify, TypeScript/Kotlin/Swift SDKs, OpenAPI, release compatibility checks
+
 // Package apisdkgen generates API and storage contracts from Go types.
 //
 // An [API] holds typed [TypeScript], [Kotlin], and [Swift] client SDKs,

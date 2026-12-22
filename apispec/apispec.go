@@ -1,3 +1,5 @@
+// Spec types: Config, Route, SSEEvent, error codes, SpecialType, Storage, encoding/json/v2 field rules
+
 // Package apispec exposes API SDK and storage schema specification types.
 //
 // # JSON rules
