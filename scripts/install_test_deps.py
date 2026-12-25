@@ -28,6 +28,8 @@ TYPESCRIPT_VERSION = "6.0.3"
 SWIFT_VERSION = "6.4.1"
 SWIFT_KEYS_URL = "https://www.swift.org/keys/all-keys.asc"
 CHUNK = 1 << 20
+DOWNLOAD_ATTEMPTS = 6
+MAX_RETRY_DELAY = 60
 
 
 @dataclass(frozen=True)
@@ -49,17 +51,36 @@ def download(url: str, dest: Path, work: Path) -> None:
         return
     print(f"Downloading {url}", flush=True)
     tmp = work / "download"
-    for attempt in range(3):
+    for attempt in range(DOWNLOAD_ATTEMPTS):
         try:
             with urllib.request.urlopen(url, timeout=60) as resp, tmp.open("wb") as out:
                 body = gzip.GzipFile(fileobj=resp) if resp.headers.get("Content-Encoding") == "gzip" else resp
                 shutil.copyfileobj(body, out, CHUNK)
             break
         except (urllib.error.URLError, OSError, EOFError) as e:
-            if attempt == 2:
+            delay = retry_delay(e, attempt)
+            if delay is None or attempt == DOWNLOAD_ATTEMPTS - 1:
                 raise RuntimeError(f"download {url}: {e}") from e
-            time.sleep(2**attempt)
+            print(f"Retrying {url} in {delay}s: {e}", flush=True)
+            time.sleep(delay)
     tmp.replace(dest)
+
+
+def retry_delay(e: Exception, attempt: int) -> int | None:
+    """Return the seconds to wait before retrying after e, or None if e is permanent.
+
+    Maven Central answers bursts from shared CI runners with 429; its
+    Retry-After, when present, bounds the wait.
+    """
+    backoff = min(2 ** (attempt + 1), MAX_RETRY_DELAY)
+    if not isinstance(e, urllib.error.HTTPError):
+        return backoff
+    if e.code != 429 and e.code < 500:
+        return None
+    retry_after = e.headers.get("Retry-After", "")
+    if retry_after.isdigit():
+        return min(int(retry_after), MAX_RETRY_DELAY)
+    return backoff
 
 
 def link(target: str, path: Path, work: Path) -> None:
