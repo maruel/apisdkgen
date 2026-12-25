@@ -27,6 +27,9 @@ DEPS = REPO_ROOT / ".test-deps"
 TYPESCRIPT_VERSION = "6.0.3"
 SWIFT_VERSION = "6.4.1"
 SWIFT_KEYS_URL = "https://www.swift.org/keys/all-keys.asc"
+# Google's Maven Central mirror; repo.maven.apache.org rate-limits shared CI
+# runners with HTTP 429.
+MAVEN_REPO = "https://maven-central.storage-download.googleapis.com/maven2"
 CHUNK = 1 << 20
 DOWNLOAD_ATTEMPTS = 6
 MAX_RETRY_DELAY = 60
@@ -69,8 +72,8 @@ def download(url: str, dest: Path, work: Path) -> None:
 def retry_delay(e: Exception, attempt: int) -> int | None:
     """Return the seconds to wait before retrying after e, or None if e is permanent.
 
-    Maven Central answers bursts from shared CI runners with 429; its
-    Retry-After, when present, bounds the wait.
+    Hosts answer bursts from shared CI runners with 429; their Retry-After,
+    when present, bounds the wait.
     """
     backoff = min(2 ** (attempt + 1), MAX_RETRY_DELAY)
     if not isinstance(e, urllib.error.HTTPError):
@@ -127,7 +130,7 @@ def install_kotlin(deps: KotlinDependencies, work: Path) -> None:
         ("org.jetbrains.kotlinx", "kotlinx-serialization-json-jvm", deps.serialization),
     ]:
         jar = f"{artifact}-{version}.jar"
-        url = f"https://repo.maven.apache.org/maven2/{group.replace('.', '/')}/{artifact}/{version}/{jar}"
+        url = f"{MAVEN_REPO}/{group.replace('.', '/')}/{artifact}/{version}/{jar}"
         download(url, DEPS / "jars" / jar, work)
         jars.append(f"jars/{jar}")
         # A numeric version distinguishes okhttp releases from okhttp-sse artifacts.
