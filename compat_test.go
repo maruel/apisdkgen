@@ -45,6 +45,7 @@ func TestParseSurface(t *testing.T) {
 			"testGeneratedErrorDetails":  directionResponse,
 			"testGeneratedErrorResponse": directionResponse,
 			"testOpenAPIBase":            directionBoth,
+			"testOpenAPIEmpty":           directionBoth,
 			"testOpenAPIItem":            directionBoth,
 			"testOpenAPIItems":           directionBoth,
 			"testOpenAPILevels":          directionBoth,
@@ -56,7 +57,7 @@ func TestParseSurface(t *testing.T) {
 		if got := slices.Sorted(maps.Keys(s.routes)); !slices.Equal(got, []string{
 			"CONNECT /tunnel tunnel", "GET /item getRootItem", "GET /workspaces/{ws}/events watch",
 			"GET /workspaces/{ws}/item getItem", "GET /workspaces/{ws}/items listItems",
-			"POST / call", "PUT /workspaces/{ws}/items putItems",
+			"POST / call", "POST /clear clear", "PUT /workspaces/{ws}/items putItems",
 		}) {
 			t.Fatalf("routes = %q", got)
 		}
