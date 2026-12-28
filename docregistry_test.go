@@ -358,44 +358,7 @@ func TestRouteClientScope(t *testing.T) {
 func testGeneratedClients(t *testing.T) {
 	t.Parallel()
 	t.Run("JSON wire", testJSONWireClients)
-	t.Run("discriminated validators", func(t *testing.T) {
-		t.Parallel()
-		discriminator := reflect.TypeFor[testDiscriminator]()
-		envelope := reflect.TypeFor[testEnvelope]()
-		cfg := apispec.Config[string]{SDKPackagePaths: []string{discriminator.PkgPath()}, Discriminated: []string{discriminator.Name(), envelope.Name()}, Routes: []apispec.Route{
-			{Name: "events", Path: "/events", Resp: discriminator, IsSSE: true},
-			{Name: "envelopes", Path: "/envelopes", Resp: envelope, IsSSE: true},
-		}}
-		root := t.TempDir()
-		api := NewAPI(root, "WireSDK", NewVersion("v1", ".", cfg))
-		api.Languages = []Language{TypeScript}
-		if err := api.Generate(); err != nil {
-			t.Fatal(err)
-		}
-		empty := ""
-		text, err := json.Marshal(testDiscriminator{Kind: "text", Text: &empty})
-		if err != nil {
-			t.Fatal(err)
-		}
-		envelopeText, err := json.Marshal(testEnvelope{Kind: "text", Label: &empty, Source: testEnvelopeSource{Agent: "a"}, Text: &testEnvelopePayload{Text: ""}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Without enum values every optional field is a variant payload; with
-		// them, only fields named by a value are, and the rest are metadata.
-		runTypeScript(t, filepath.Join(root, "ts", "v1"), fmt.Sprintf(`import {validatetestDiscriminator, validatetestEnvelope} from "./validate.gen";
-function rejects(f: () => unknown): boolean { try { f(); return false; } catch { return true; } }
-const parsed = validatetestDiscriminator(%s);
-if (parsed.kind !== "text" || parsed.text !== "") throw new Error("empty payload lost");
-if (!rejects(() => validatetestDiscriminator({kind:"text"})) || !rejects(() => validatetestDiscriminator({kind:"text",text:null}))) throw new Error("invalid variant accepted");
-if (validatetestDiscriminator({kind:"future"}).kind !== "future") throw new Error("unknown kind rejected");
-const valid = validatetestEnvelope(%s);
-if (valid.kind !== "text" || valid.text?.text !== "" || valid.label !== "" || valid.source?.agent !== "a") throw new Error("enum metadata lost");
-if (!rejects(() => validatetestEnvelope({kind:"text",label:""}))) throw new Error("missing variant accepted");
-const unknown = validatetestEnvelope({kind:"future",label:"retained"});
-if ((unknown.kind as string) !== "future" || unknown.label !== "retained") throw new Error("unknown metadata lost");
-`, text, envelopeText))
-	})
+	t.Run("discriminated types", testDiscriminatedClients)
 	t.Run("custom sources", testCustomSourceClients)
 	t.Run("times", testTimeClients)
 	t.Run("MCP", testMCPClients)
@@ -571,6 +534,113 @@ fun main(args: Array<String>) {
 }
 `)
 		runSwift(t, dir, []string{"Types.swift", "WireTest.swift"}, filepath.Join(root, "payload.json"), filepath.Join(root, "full.json"))
+	})
+}
+
+// testDiscriminatedClients checks that each client rejects a value that lacks
+// the payload of its kind. Without enum values every optional field is a
+// variant payload; with them, only fields named by a value are, and the rest
+// are metadata.
+func testDiscriminatedClients(t *testing.T) {
+	t.Parallel()
+	empty := ""
+	text, err := json.Marshal(testDiscriminator{Kind: "text", Text: &empty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(testEnvelope{Kind: "text", Label: &empty, Source: testEnvelopeSource{Agent: "a"}, Text: &testEnvelopePayload{Text: ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	generate := func(t *testing.T, lang Language) string {
+		discriminator := reflect.TypeFor[testDiscriminator]()
+		envelope := reflect.TypeFor[testEnvelope]()
+		cfg := apispec.Config[string]{
+			SDKPackagePaths: []string{discriminator.PkgPath()}, KotlinPackage: "variants",
+			Discriminated: []string{discriminator.Name(), envelope.Name()},
+			ExtraSeeds:    []reflect.Type{reflect.TypeFor[testSSEError]()},
+			ErrorModel:    apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSMessageExpr: "err.message", TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"},
+			Routes: []apispec.Route{
+				{Name: "events", Path: "/events", Resp: discriminator, IsSSE: true},
+				{Name: "envelopes", Path: "/envelopes", Resp: envelope, IsSSE: true},
+			},
+		}
+		root := t.TempDir()
+		api := NewAPI(root, "WireSDK", NewVersion("v1", ".", cfg))
+		api.Languages = []Language{lang}
+		if err := api.Generate(); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	t.Run("TypeScript", func(t *testing.T) {
+		t.Parallel()
+		runTypeScript(t, filepath.Join(generate(t, TypeScript), "ts", "v1"), fmt.Sprintf(`import {validatetestDiscriminator, validatetestEnvelope} from "./validate.gen";
+function rejects(f: () => unknown): boolean { try { f(); return false; } catch { return true; } }
+const parsed = validatetestDiscriminator(%s);
+if (parsed.kind !== "text" || parsed.text !== "") throw new Error("empty payload lost");
+if (!rejects(() => validatetestDiscriminator({kind:"text"})) || !rejects(() => validatetestDiscriminator({kind:"text",text:null}))) throw new Error("invalid variant accepted");
+if (validatetestDiscriminator({kind:"future"}).kind !== "future") throw new Error("unknown kind rejected");
+const valid = validatetestEnvelope(%s);
+if (valid.kind !== "text" || valid.text?.text !== "" || valid.label !== "" || valid.source?.agent !== "a") throw new Error("enum metadata lost");
+if (!rejects(() => validatetestEnvelope({kind:"text",label:""}))) throw new Error("missing variant accepted");
+const unknown = validatetestEnvelope({kind:"future",label:"retained"});
+if ((unknown.kind as string) !== "future" || unknown.label !== "retained") throw new Error("unknown metadata lost");
+`, text, envelope))
+	})
+	t.Run("Kotlin", func(t *testing.T) {
+		t.Parallel()
+		dir := filepath.Join(generate(t, Kotlin), "kotlin", "src", "main", "kotlin", "variants")
+		writeSource(t, dir, "Runtime.kt", `package variants
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+fun rejects(field: String, f: () -> Unit) {
+ try { f() } catch (e: kotlinx.serialization.SerializationException) { check(field in e.message!!) { e.message!! }; return }
+ error("missing variant accepted")
+}
+fun main(args: Array<String>) {
+ val json = Json { ignoreUnknownKeys = true }
+ check(json.decodeFromString<testDiscriminator>(args[0]).text == "")
+ rejects("testDiscriminator.text") { json.decodeFromString<testDiscriminator>("""{"kind":"text"}""") }
+ check(json.decodeFromString<testDiscriminator>("""{"kind":"future"}""").kind == "future")
+ val valid = json.decodeFromString<testEnvelope>(args[1])
+ check(valid.text?.text == "" && valid.label == "" && valid.source?.agent == "a")
+ check(json.decodeFromString<testEnvelope>(json.encodeToString(valid)) == valid)
+ rejects("testEnvelope.text") { json.decodeFromString<testEnvelope>("""{"kind":"text","label":""}""") }
+ val unknown = json.decodeFromString<testEnvelope>("""{"kind":"future","label":"retained"}""")
+ check(unknown.kind.value == "future" && unknown.label == "retained")
+}`)
+		runKotlin(t, dir, "variants.RuntimeKt", []string{"ApiClient.kt", "Types.kt", "Runtime.kt"}, string(text), string(envelope))
+	})
+	t.Run("Swift", func(t *testing.T) {
+		t.Parallel()
+		dir := filepath.Join(generate(t, Swift), "swift", "Sources", "WireSDKV1")
+		writeSource(t, dir, "Runtime.swift", `import Foundation
+@main struct Run {
+ static func main() throws {
+  let decoder = JSONDecoder()
+  func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try decoder.decode(type, from: Data(json.utf8)) }
+  func rejects<T: Decodable>(_ type: T.Type, _ json: String) {
+   do { _ = try decode(type, json); fatalError("missing variant accepted") }
+   catch DecodingError.keyNotFound(let key, _) { precondition(key.stringValue == "text") }
+   catch { fatalError("unexpected error \(error)") }
+  }
+  let parsed = try decode(testDiscriminator.self, CommandLine.arguments[1])
+  precondition(parsed.text == "")
+  rejects(testDiscriminator.self, #"{"kind":"text"}"#)
+  let future = try decode(testDiscriminator.self, #"{"kind":"future"}"#)
+  precondition(future.kind == "future")
+  let valid = try decode(testEnvelope.self, CommandLine.arguments[2])
+  precondition(valid.text?.text == "" && valid.label == "" && valid.source?.agent == "a")
+  let again = try decoder.decode(testEnvelope.self, from: JSONEncoder().encode(valid))
+  precondition(again.text?.text == "" && again.source?.agent == "a")
+  rejects(testEnvelope.self, #"{"kind":"text","label":""}"#)
+  let unknown = try decode(testEnvelope.self, #"{"kind":"future","label":"retained"}"#)
+  precondition(unknown.kind.value == "future" && unknown.label == "retained")
+ }
+}`)
+		runSwift(t, dir, []string{"ApiClient.swift", "Types.swift", "Runtime.swift", swiftTransport(t)}, string(text), string(envelope))
 	})
 }
 

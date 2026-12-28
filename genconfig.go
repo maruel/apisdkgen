@@ -495,7 +495,7 @@ func (v *sdkTypeValidator[C]) names() error {
 			ktReserved[n] = struct{}{}
 		}
 	}
-	for _, n := range []string{"SSEBackoff", "SSECursor", "SSEDecodeFailure", "SSEFrame", "SSEFrameParser", "SSEFrameReader", "SSEReconnectReader", "SSETaskOwner", "SSETransportFailure"} {
+	for _, n := range []string{"SSEBackoff", "SSECursor", "SSEFrame", "SSEFrameParser", "SSEFrameReader", "SSEReconnectReader", "SSETaskOwner", "SSETransportFailure"} {
 		if _, ok := tsImports[n]; ok {
 			swReserved[n] = struct{}{}
 		}

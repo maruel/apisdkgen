@@ -906,11 +906,6 @@ private final class SSEReconnectReader<T> {
     }
 }
 
-private enum SSEDecodeFailure {
-    case discard
-    case terminate
-}
-
 private final class SSECursor {
     private let lock = NSLock()
     private var value: String?
@@ -1038,9 +1033,9 @@ public final class ApiClient {
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
 
-    // One-shot plain streams discard decode failures; reconnecting streams terminate on them.
+    // A decode failure terminates iteration.
     // Framing and pull-based delivery are shared with named streams.
-    private func sseStream<T: Decodable>(path: String, decodeFailure: SSEDecodeFailure) -> AsyncThrowingStream<T, Error> {
+    private func sseStream<T: Decodable>(path: String) -> AsyncThrowingStream<T, Error> {
         let reader = SSEFrameReader<T>(open: {
             var req = URLRequest(url: URL(string: self.baseURL + path)!)
             req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -1066,12 +1061,7 @@ public final class ApiClient {
                     requestId: httpResponse.value(forHTTPHeaderField: "X-Request-ID") ?? req.value(forHTTPHeaderField: "X-Request-ID"))
             }
             return bytes
-        }, onEventID: nil, maxSSEEventBytes: nil, decode: { _, data in
-            switch decodeFailure {
-            case .discard: return try? self.decoder.decode(T.self, from: data)
-            case .terminate: return try self.decoder.decode(T.self, from: data)
-            }
-        })
+        }, onEventID: nil, maxSSEEventBytes: nil, decode: { _, data in try self.decoder.decode(T.self, from: data) })
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
 
@@ -1399,19 +1389,69 @@ func (d *docRegistry[C]) tsFieldValueValidatorSeen(t reflect.Type, pathExpr, pat
 	return expr, nil
 }
 
+// variantFields returns the JSON names of the payload fields that the kind of
+// the discriminated type t requires, or nil when the configuration does not
+// name t. When kind has known enum values, they are the optional fields named
+// by one; other fields are common metadata. Without enum values, they are all
+// the optional fields.
+func (d *docRegistry[C]) variantFields(t reflect.Type, fields []schemaField) (map[string]struct{}, error) {
+	name := typeName(t)
+	if !slices.Contains(d.cfg.Discriminated, name) {
+		return nil, nil //nolint:nilnil // Nil marks a type without variants.
+	}
+	var kinds []string
+	for i := range fields {
+		if fields[i].name != "kind" {
+			continue
+		}
+		// Read discriminator values from the same enum metadata emitted in the SDK.
+		for _, a := range d.aliases {
+			if a.name == typeName(fields[i].field.Type) {
+				for _, c := range a.constants {
+					kinds = append(kinds, c.value)
+				}
+				break
+			}
+		}
+	}
+	variants := map[string]struct{}{}
+	for i := range fields {
+		f := &fields[i]
+		if f.name == "kind" || !f.optional || (len(kinds) != 0 && !slices.Contains(kinds, f.name)) {
+			continue
+		}
+		// A variant payload must survive encoding whenever its kind is set.
+		if f.omitEmpty {
+			set := f.field.Type
+			if set.Kind() == reflect.Pointer {
+				set = set.Elem()
+			}
+			empty, err := d.encodesEmpty(set)
+			if err != nil {
+				return nil, err
+			}
+			if empty {
+				return nil, fmt.Errorf("%s.%s: omitempty omits the variant payload when it encodes as an empty value; use omitzero", f.owner, f.field.Name)
+			}
+		}
+		variants[f.name] = struct{}{}
+	}
+	return variants, nil
+}
+
 // emitTSDiscriminator writes a discriminated union validator with a kind-based
-// dispatch. When kind has known enum values, optional fields whose JSON names
-// match those values are required variant payloads; other fields are common
-// metadata. Without enum values, all optional fields are treated as variants.
+// dispatch.
 func (d *docRegistry[C]) emitTSDiscriminator(b *strings.Builder, t reflect.Type) error {
 	name := typeName(t)
 	fmt.Fprintf(b, "export function validate%s(raw: ValidatorInput): %s {\n", name, name)
 	fmt.Fprintf(b, "  const obj = asObject(raw, %q);\n", name)
 
-	// Read discriminator values from the same enum metadata emitted in the SDK.
 	var kindExpr string
-	var kinds []string
 	fields, err := d.schemaFields(t)
+	if err != nil {
+		return err
+	}
+	variants, err := d.variantFields(t, fields)
 	if err != nil {
 		return err
 	}
@@ -1424,14 +1464,6 @@ func (d *docRegistry[C]) emitTSDiscriminator(b *strings.Builder, t reflect.Type)
 				expr = "(" + expr + " as " + typeName(sf.Type) + ")"
 			}
 			kindExpr = expr
-			for _, a := range d.aliases {
-				if a.name == typeName(sf.Type) {
-					for _, c := range a.constants {
-						kinds = append(kinds, c.value)
-					}
-					break
-				}
-			}
 			break
 		}
 	}
@@ -1452,27 +1484,13 @@ func (d *docRegistry[C]) emitTSDiscriminator(b *strings.Builder, t reflect.Type)
 		if err != nil {
 			return fmt.Errorf("%s.%s: %w", name, f.name, err)
 		}
-		if !f.optional || (len(kinds) != 0 && !slices.Contains(kinds, f.name)) {
+		if _, ok := variants[f.name]; !ok {
 			if !f.optional {
 				fmt.Fprintf(b, "  if (!Object.prototype.hasOwnProperty.call(obj, %q)) throw new TypeError(%q);\n", f.name, "missing required field: "+pathLit)
 			}
 			// Common metadata keeps its declared optionality.
 			baseFields = append(baseFields, tsFieldBinding{jsonName: f.name, expr: expr, optional: f.optional})
 		} else {
-			// A variant payload must survive encoding whenever its kind is set.
-			if f.omitEmpty {
-				set := f.field.Type
-				if set.Kind() == reflect.Pointer {
-					set = set.Elem()
-				}
-				empty, err := d.encodesEmpty(set)
-				if err != nil {
-					return err
-				}
-				if empty {
-					return fmt.Errorf("%s.%s: omitempty omits the variant payload when it encodes as an empty value; use omitzero", f.owner, f.field.Name)
-				}
-			}
 			// Variant field: extracted in the switch.
 			variantFields = append(variantFields, tsFieldBinding{jsonName: f.name, expr: expr})
 		}
@@ -2207,8 +2225,11 @@ func (d *docRegistry[C]) emitKotlinStructVariant(b *strings.Builder, t reflect.T
 		return err
 	}
 	name := typeName(t)
+	var check string
 	if query {
 		name += "Query"
+	} else if check, err = d.kotlinVariantCheck(t, fields); err != nil {
+		return err
 	}
 
 	if len(fields) == 0 {
@@ -2218,7 +2239,7 @@ func (d *docRegistry[C]) emitKotlinStructVariant(b *strings.Builder, t reflect.T
 	}
 
 	// Compact single-line form for structs with ≤2 fields and no field metadata.
-	if len(fields) <= 2 && !fields.needBlock() {
+	if len(fields) <= 2 && !fields.needBlock() && check == "" {
 		b.WriteString("@Serializable\n")
 		fmt.Fprintf(b, "data class %s(", name)
 		for i := range fields {
@@ -2245,8 +2266,47 @@ func (d *docRegistry[C]) emitKotlinStructVariant(b *strings.Builder, t reflect.T
 		f.writeDecl(b)
 		b.WriteString(",\n")
 	}
-	b.WriteString(")\n")
+	b.WriteString(")" + check + "\n")
 	return nil
+}
+
+// kotlinVariantCheck returns the class body that rejects a discriminated value
+// whose kind lacks its payload, or "" without variants. Deserialization runs
+// the initializer, as does the constructor.
+func (d *docRegistry[C]) kotlinVariantCheck(t reflect.Type, fields kotlinFields) (string, error) {
+	selected, err := d.schemaFields(t)
+	if err != nil {
+		return "", err
+	}
+	variants, err := d.variantFields(t, selected)
+	if err != nil || len(variants) == 0 {
+		return "", err
+	}
+	kind := ""
+	var cases strings.Builder
+	for i := range fields {
+		f := &fields[i]
+		if f.jsonName == "kind" {
+			kind = "this." + f.ktName
+			if f.ktType != "String" {
+				kind += ".value"
+			}
+		}
+		if _, ok := variants[f.jsonName]; !ok {
+			continue
+		}
+		missing := "null"
+		if f.presence {
+			missing = "JSONPresence.Missing"
+		}
+		fmt.Fprintf(&cases, "            %s -> this.%s == %s\n", kotlinStringLiteral(f.jsonName), f.ktName, missing)
+	}
+	if kind == "" {
+		return "", fmt.Errorf("discriminated type %s has no kind field", typeName(t))
+	}
+	return " {\n    init {\n        val missing = when (" + kind + ") {\n" + cases.String() +
+		"            else -> false // Unknown kinds pass through.\n        }\n" +
+		"        if (missing) throw kotlinx.serialization.SerializationException(\"missing required field: " + typeName(t) + ".${" + kind + "}\")\n    }\n}", nil
 }
 
 func (d *docRegistry[C]) writeKotlinTypes(outDir string, out *preparedOutput) error {
@@ -2808,7 +2868,7 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 	}
 	fmt.Fprintf(b, "public struct %s: Codable {\n", name)
 	var swiftFields []swiftField
-	// A required nullable, a presence, or a Date property needs coding methods.
+	// A required nullable, a presence, a Date, or a variant property needs coding methods.
 	customCoding := false
 	var codingKeys []string
 	needCodingKeys := false
@@ -2816,6 +2876,16 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 	if err != nil {
 		return err
 	}
+	var variants map[string]struct{}
+	if !query {
+		if variants, err = d.variantFields(t, fields); err != nil {
+			return err
+		}
+		// Decoding also checks that the kind has its payload.
+		customCoding = len(variants) != 0
+	}
+	kind := ""
+	var variantCases strings.Builder
 	names := make(map[string]struct{}, len(fields))
 	for i := range fields {
 		f := &fields[i]
@@ -2855,6 +2925,19 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 		}
 		names[rawSwiftName] = struct{}{}
 		swiftName := swiftEscapeIdent(rawSwiftName)
+		if jsonName == "kind" {
+			kind = "self." + swiftName
+			if swiftType != "String" {
+				kind += ".value"
+			}
+		}
+		if _, ok := variants[jsonName]; ok {
+			missing := "self." + swiftName + " == nil"
+			if presence {
+				missing = "case .missing = self." + swiftName
+			}
+			fmt.Fprintf(&variantCases, "        case %q: if %s { throw DecodingError.keyNotFound(Self.CodingKeys.%s, .init(codingPath: c.codingPath, debugDescription: %q)) }\n", jsonName, missing, swiftName, "missing required field: "+name+"."+jsonName)
+		}
 		if rawSwiftName == jsonName {
 			codingKeys = append(codingKeys, fmt.Sprintf("        case %s\n", swiftEscapeIdent(rawSwiftName)))
 		} else {
@@ -2876,6 +2959,9 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 		default:
 			fmt.Fprintf(b, "    public let %s: %s\n", swiftName, swiftType)
 		}
+	}
+	if len(variants) != 0 && kind == "" {
+		return fmt.Errorf("discriminated type %s has no kind field", name)
 	}
 	if needCodingKeys || customCoding {
 		b.WriteString("\n    private enum CodingKeys: String, CodingKey {\n")
@@ -2932,6 +3018,9 @@ func (d *docRegistry[C]) emitSwiftStructVariant(b *strings.Builder, t reflect.Ty
 			default:
 				fmt.Fprintf(b, "        self.%s = try c.decode(%s.self, forKey: .%s)\n", f.name, f.typ, f.name)
 			}
+		}
+		if len(variants) != 0 {
+			fmt.Fprintf(b, "        switch %s {\n%s        default: break // Unknown kinds pass through.\n        }\n", kind, variantCases.String())
 		}
 		b.WriteString("    }\n\n    public func encode(to encoder: Encoder) throws {\n        var c = encoder.container(keyedBy: Self.CodingKeys.self)\n")
 		for _, f := range swiftFields {

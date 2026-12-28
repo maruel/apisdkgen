@@ -528,7 +528,7 @@ func (w *routeQueryWriter[C]) writeSwiftSSEFunc() {
 		}
 		fmt.Fprintf(w.b, "%s    default: return nil\n%s    }\n%s}\n", indent, indent, indent)
 	} else {
-		fmt.Fprintf(w.b, "%s%ssseStream(path: %s, decodeFailure: .discard)\n", indent, result, swiftPath)
+		fmt.Fprintf(w.b, "%s%ssseStream(path: %s)\n", indent, result, swiftPath)
 	}
 	if w.r.Query != nil {
 		w.b.WriteString("        } catch { return AsyncThrowingStream { $0.finish(throwing: error) } }\n")
@@ -565,14 +565,13 @@ func (w *routeQueryWriter[C]) writeSwiftReconnectingFunc() {
 		w.b.WriteString("        // Each returned stream owns its cursor; create another stream for independent consumption.\n        let resumeID = SSECursor(lastEventID)\n")
 		fmt.Fprintf(w.b, "        return reconnectingStream { self.%s(%s) }\n", w.r.Name, strings.Join(callArgs, ", "))
 	} else {
-		fmt.Fprintf(w.b, "%s// Reconnecting plain streams terminate on malformed payloads.\n", indent)
 		path := w.swiftPath()
 		result := ""
 		if w.r.Query != nil {
 			fmt.Fprintf(w.b, "%slet queryURL = %s\n", indent, w.swiftQueryPath(path))
 			path, result = "queryURL", "return "
 		}
-		fmt.Fprintf(w.b, "%s%sreconnectingStream { self.sseStream(path: %s, decodeFailure: .terminate) }\n", indent, result, path)
+		fmt.Fprintf(w.b, "%s%sreconnectingStream { self.sseStream(path: %s) }\n", indent, result, path)
 	}
 	if wrapQuery {
 		w.b.WriteString("        } catch { return AsyncThrowingStream { $0.finish(throwing: error) } }\n")

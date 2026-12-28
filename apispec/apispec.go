@@ -125,7 +125,9 @@ type Config[C ~string] struct {
 	ErrorDoc        string
 	SectionComments map[string]string
 	SpecialTypes    []SpecialType
-	// Discriminated names types using kind-based dispatch in TS validators.
+	// Discriminated names types whose kind field selects a payload field. The
+	// clients reject a value that lacks the payload of its kind and accept an
+	// unknown kind; the Kotlin constructor also rejects it.
 	// If kind has known string enum values, matching optional JSON fields are
 	// required variant payloads; other fields are common metadata. Without enum
 	// values, all optional fields are treated as variant payloads.

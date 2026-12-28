@@ -222,11 +222,6 @@ private final class SSEReconnectReader<T> {
     }
 }
 
-private enum SSEDecodeFailure {
-    case discard
-    case terminate
-}
-
 private final class SSECursor {
     private let lock = NSLock()
     private var value: String?
@@ -353,9 +348,9 @@ public final class ApiClient {
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
 
-    // One-shot plain streams discard decode failures; reconnecting streams terminate on them.
+    // A decode failure terminates iteration.
     // Framing and pull-based delivery are shared with named streams.
-    private func sseStream<T: Decodable>(path: String, decodeFailure: SSEDecodeFailure) -> AsyncThrowingStream<T, Error> {
+    private func sseStream<T: Decodable>(path: String) -> AsyncThrowingStream<T, Error> {
         let reader = SSEFrameReader<T>(open: {
             var req = URLRequest(url: URL(string: self.baseURL + path)!)
             req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -380,12 +375,7 @@ public final class ApiClient {
                     requestId: httpResponse.value(forHTTPHeaderField: "X-Request-ID") ?? req.value(forHTTPHeaderField: "X-Request-ID"))
             }
             return bytes
-        }, onEventID: nil, maxSSEEventBytes: nil, decode: { _, data in
-            switch decodeFailure {
-            case .discard: return try? self.decoder.decode(T.self, from: data)
-            case .terminate: return try self.decoder.decode(T.self, from: data)
-            }
-        })
+        }, onEventID: nil, maxSSEEventBytes: nil, decode: { _, data in try self.decoder.decode(T.self, from: data) })
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
 

@@ -18,8 +18,11 @@ import Foundation
         precondition(framed == ["bom", "雪", "last"] && ready == 1, "Frame boundaries must preserve dispatch")
         precondition(Transport.task?.state != .suspended, "EOF must release the response task")
         var plain: [String] = []
-        for try await event in client.plainEvents(cursor: "plain") { plain.append(event.kind) }
-        precondition(plain == ["雪", "last"], "Plain streams frame multiline data and discard decode failures")
+        do {
+            for try await event in client.plainEvents(cursor: "plain") { plain.append(event.kind) }
+            preconditionFailure("Plain stream swallowed malformed data")
+        } catch is DecodingError { }
+        precondition(plain == ["雪"], "Plain streams frame multiline data and terminate on decode failures")
         var afterEOF = client.plainEventsReconnecting(cursor: "plain-reconnect").makeAsyncIterator()
         let resumed = try await afterEOF.next()
         precondition(resumed?.kind == "after-eof" && Transport.reconnectCount == 2, "Clean EOF must reconnect")
