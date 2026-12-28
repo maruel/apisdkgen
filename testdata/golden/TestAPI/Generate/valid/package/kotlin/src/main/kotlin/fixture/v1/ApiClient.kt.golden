@@ -128,6 +128,7 @@ class ApiClient(
     suspend fun getRootItem(): testOpenAPIItem = request("GET", "/item")
     suspend fun tunnel(): testOpenAPIItem = request("CONNECT", "/tunnel")
     suspend fun call(req: testOpenAPIBase): testOpenAPIItem = request("POST", "", json.encodeToString(req))
+    suspend fun clear(req: testOpenAPIEmpty): testOpenAPIEmpty = request("POST", "/clear", json.encodeToString(req))
 
     // SSE endpoints
     fun watch(ws: String, onBase: ((testOpenAPIBase) -> Unit)? = null, onPing: (() -> Unit)? = null, lastEventID: String? = null, onEventID: ((String) -> Unit)? = null): Flow<testOpenAPIItem> = namedSSEFlow("/workspaces/$ws/events", lastEventID, onEventID) { type, data ->

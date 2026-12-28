@@ -38,6 +38,12 @@ Type notation: `JSONValue` means any valid JSON value.
 |--------|------|-------------|---------|----------|
 | POST | `` |  | `testOpenAPIBase` | `testOpenAPIItem` |
 
+## Clear
+
+| Method | Path | Description | Request | Response |
+|--------|------|-------------|---------|----------|
+| POST | `/clear` |  | `testOpenAPIEmpty` | `testOpenAPIEmpty` |
+
 ### testEmbeddedQueryRequestQuery parameters
 
 | Parameter | Type | Required |
@@ -119,6 +125,13 @@ testOpenAPIItem is one stored item.
 | Field | Type | Description | Required |
 |-------|------|-------------|----------|
 | `limit` | `int` | Query parameter: `limit`. | yes |
+
+### testOpenAPIEmpty
+
+testOpenAPIEmpty has no fields.
+
+| Field | Type | Description | Required |
+|-------|------|-------------|----------|
 
 ### testGeneratedErrorDetails
 

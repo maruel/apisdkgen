@@ -52,7 +52,7 @@ func checkMapKey(t reflect.Type) error {
 
 // apidtoTimeTypes maps the apidto time types in every SDK and stops the type
 // walks of SDKs and storage at them; [docRegistry.schema] describes them.
-// TypeScript converts each Time in the validators and client decoders, Kotlin
+// TypeScript converts each Time in the validators, Kotlin
 // with the serializers of Types.kt, and Swift in the coding methods of each
 // struct and in the strategies of the client coders.
 //
@@ -386,14 +386,14 @@ func (v *sdkTypeValidator[C]) names() error {
 
 	// A DTO named Date would shadow the type of each apidto.Time.
 	tsReserved := map[string]struct{}{"Date": {}}
-	for _, n := range []string{"APIClient", "APIError", "AbortSignal", "Array", "Error", "EventSource", "FetchFn", "JSON", "Math", "MessageEvent", "Object", "Omit", "Partial", "Pick", "Promise", "Record", "RequestInit", "Response", "String", "URLSearchParams", "decodeArray", "decodeObject", "decodeRecord", "decodeTime", "encodeTime", "globalThis"} {
+	for _, n := range []string{"APIClient", "APIError", "AbortSignal", "Array", "Error", "EventSource", "FetchFn", "JSON", "Math", "MessageEvent", "Object", "Omit", "Partial", "Pick", "Promise", "Record", "RequestInit", "Response", "String", "URLSearchParams", "encodeTime", "globalThis", "validateArray"} {
 		if _, ok := tsImports[n]; ok {
 			tsReserved[n] = struct{}{}
 		}
 	}
-	// The client decodes each struct holding an apidto.Time with decode<Name>.
+	// The client validates each response with validate<Name>.
 	for n := range tsImports {
-		if suffix, ok := strings.CutPrefix(n, "decode"); ok {
+		if suffix, ok := strings.CutPrefix(n, "validate"); ok {
 			if _, ok := names[suffix]; ok {
 				tsReserved[n] = struct{}{}
 			}
@@ -407,18 +407,18 @@ func (v *sdkTypeValidator[C]) names() error {
 			}
 		}
 	}
-	if v.out.TypeScriptDir != "" && hasSSERoutes(v.d.cfg) {
-		needed, err := walkSDKTypes(v.d.cfg, sseRootTypes(v.d.cfg))
+	if v.out.TypeScriptDir != "" {
+		needed, err := walkSDKTypes(v.d.cfg, validatedRootTypes(v.d.cfg))
 		if err != nil {
 			return err
 		}
-		sseTypes, err := v.d.discoverSSEStructs()
+		structs, err := v.d.discoverValidatedStructs()
 		if err != nil {
 			return err
 		}
-		for _, sseType := range sseTypes {
-			if !slices.Contains(needed, sseType.Type) {
-				needed = append(needed, sseType.Type)
+		for _, s := range structs {
+			if !slices.Contains(needed, s.Type) {
+				needed = append(needed, s.Type)
 			}
 		}
 		for _, t := range needed {
@@ -457,11 +457,11 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 		validators[name] = struct{}{}
 	}
-	// An SSE root of a SpecialTypes entry validates with validate<Name>, which
+	// A response of a SpecialTypes entry validates with validate<Name>, which
 	// a type of the same name would also declare.
 	if v.out.TypeScriptDir != "" {
 		roots := map[string]reflect.Type{}
-		for _, t := range sseRootTypes(v.d.cfg) {
+		for _, t := range validatedRootTypes(v.d.cfg) {
 			if lookupSpecial(v.d.cfg, t) == nil {
 				continue
 			}
@@ -471,7 +471,7 @@ func (v *sdkTypeValidator[C]) names() error {
 				prior, ok = names[typeName(t)]
 			}
 			if _, custom := validators[name]; ok && prior != t || custom {
-				return fmt.Errorf("TypeScript SSE validator %q of %s conflicts with another declaration", name, t)
+				return fmt.Errorf("TypeScript validator %q of %s conflicts with another declaration", name, t)
 			}
 			roots[name] = t
 		}
@@ -677,14 +677,12 @@ func routeSeedTypes[C ~string](c *apispec.Config[C], query bool) []reflect.Type 
 	return seeds
 }
 
-// sseRootTypes returns the type of each payload of the SSE routes of c.
-func sseRootTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
+// validatedRootTypes returns the type of each response and SSE payload of the
+// routes of c, which the TypeScript client validates.
+func validatedRootTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
 	var roots []reflect.Type
 	for i := range c.Routes {
 		r := &c.Routes[i]
-		if !r.IsSSE {
-			continue
-		}
 		roots = append(roots, r.Resp)
 		for _, e := range r.SSEEvents {
 			if e.Resp != nil {
@@ -693,15 +691,6 @@ func sseRootTypes[C ~string](c *apispec.Config[C]) []reflect.Type {
 		}
 	}
 	return roots
-}
-
-func hasSSERoutes[C ~string](c *apispec.Config[C]) bool {
-	for i := range c.Routes {
-		if c.Routes[i].IsSSE {
-			return true
-		}
-	}
-	return false
 }
 
 func sdkSeedTypes[C ~string](c *apispec.Config[C]) []reflect.Type {

@@ -431,6 +431,9 @@ public final class ApiClient {
     public func call(req: testOpenAPIBase) async throws -> testOpenAPIItem {
         try await request("POST", path: "", body: try encoder.encode(req))
     }
+    public func clear(req: testOpenAPIEmpty) async throws -> testOpenAPIEmpty {
+        try await request("POST", path: "/clear", body: try encoder.encode(req))
+    }
 
     // SSE endpoints
     public func watch(ws: String, onBase: ((testOpenAPIBase) -> Void)? = nil, onPing: (() -> Void)? = nil, lastEventID: String? = nil, onEventID: ((String) -> Void)? = nil) -> AsyncThrowingStream<testOpenAPIItem, Error> {

@@ -81,6 +81,10 @@ export interface testEmbeddedQueryRequest {
   limit: number /* int */;
 }
 
+/** testOpenAPIEmpty has no fields. */
+export interface testOpenAPIEmpty {
+}
+
 export interface testGeneratedErrorDetails {
   code: testGeneratedErrorCode;
   message: string;

@@ -214,6 +214,10 @@ data class testOpenAPIItem(
 @Serializable
 data class testEmbeddedQueryRequest(val limit: Int)
 
+/** testOpenAPIEmpty has no fields. */
+@Serializable
+class testOpenAPIEmpty
+
 @Serializable
 data class testGeneratedErrorDetails(val code: testGeneratedErrorCode, val message: String)
 

@@ -220,6 +220,10 @@ type testTimeEntry struct {
 	At apidto.Time `json:"at"`
 }
 
+type testTimeNested struct {
+	Entry testTimeEntry `json:"entry"`
+}
+
 // testTimeList is a root that holds apidto.Time outside a struct.
 type testTimeList []apidto.Time
 
@@ -689,6 +693,8 @@ func testTimeClients(t *testing.T) {
 			if err := json.MarshalWrite(w, &since); err != nil {
 				t.Errorf("encode time: %v", err)
 			}
+		case r.URL.Path == "/incomplete":
+			_, _ = w.Write([]byte(`{"entry":{}}`))
 		case r.URL.Path == "/ticks":
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("event: span\ndata: -1.5\n\ndata: 1.5\n\n"))
@@ -734,6 +740,7 @@ func testTimeClients(t *testing.T) {
 				{Name: "echo", Method: http.MethodPost, Path: "/times", Req: typ, Resp: typ},
 				{Name: "entries", Method: http.MethodGet, Path: "/times", Resp: reflect.TypeFor[testTimeEntry](), IsArray: true},
 				{Name: "list", Method: http.MethodPost, Path: "/list", Req: list, Resp: list},
+				{Name: "incomplete", Method: http.MethodGet, Path: "/incomplete", Resp: reflect.TypeFor[testTimeNested]()},
 				{Name: "now", Method: http.MethodGet, Path: "/now", Query: reflect.TypeFor[testTimeQuery](), Resp: reflect.TypeFor[apidto.Time]()},
 				{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apidto.Time](), IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "span", Handler: "onSpan", Resp: reflect.TypeFor[apidto.Duration]()}}},
 			},
@@ -776,6 +783,8 @@ async function main() {
   const list = await client.list([new Date(-1500), new Date(1)]);
   if (JSON.stringify(list.map(ms)) !== "[-1500,1]") throw new Error("list response");
   if ((await client.now({ since: new Date(1700000000123), took: -1.5 })).getTime() !== 1700000000123) throw new Error("time response");
+  const failure = await client.incomplete().then(() => null, (e: unknown) => e);
+  if (!(failure instanceof TypeError) || failure.message !== "missing required field: testTimeEntry.at") throw new Error("incomplete response: " + failure);
   check(validatetestTimes(JSON.parse(%[1]q)), "validator");
   if (validatetestTimes({ ...JSON.parse(%[1]q), at: 0.0005 }).at.getTime() !== 1) throw new Error("validator rounding");
   if (JSON.stringify(validatetestTimeList([-1.5, 0.001]).map(ms)) !== "[-1500,1]") throw new Error("list validator");

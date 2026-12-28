@@ -59,6 +59,59 @@
         }
       }
     },
+    "/clear": {
+      "post": {
+        "operationId": "clear",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/testOpenAPIEmpty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testOpenAPIEmpty"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "406": {
+            "description": "No offered success media type is acceptable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body media type is unsupported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/testGeneratedErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        }
+      }
+    },
     "/item": {
       "get": {
         "operationId": "getRootItem",
@@ -472,6 +525,10 @@
         "required": [
           "id"
         ]
+      },
+      "testOpenAPIEmpty": {
+        "type": "object",
+        "description": "testOpenAPIEmpty has no fields."
       },
       "testOpenAPIItem": {
         "type": "object",

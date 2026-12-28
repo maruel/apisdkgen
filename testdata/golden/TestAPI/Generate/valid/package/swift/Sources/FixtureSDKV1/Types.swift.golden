@@ -266,6 +266,13 @@ public struct testEmbeddedQueryRequest: Codable {
     }
 }
 
+/// testOpenAPIEmpty has no fields.
+public struct testOpenAPIEmpty: Codable {
+
+    public init() {
+    }
+}
+
 public struct testGeneratedErrorDetails: Codable {
     public let code: testGeneratedErrorCode
     public let message: String

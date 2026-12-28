@@ -220,9 +220,9 @@ func newRouteQueryWriter[C ~string](d *docRegistry[C], r *apispec.Route, b *stri
 	return &routeQueryWriter[C]{r: r, b: b, params: params, d: d, fields: fields}, nil
 }
 
-// writeTSJSONMethod writes the method of a JSON route whose response decode
-// converts, or that returns as parsed when decode is "".
-func (w *routeQueryWriter[C]) writeTSJSONMethod(decode string) {
+// writeTSJSONMethod writes the method of a JSON route, which validates its
+// response.
+func (w *routeQueryWriter[C]) writeTSJSONMethod() {
 	if w.r.Doc != "" {
 		w.b.WriteString(formatBlockDoc(w.r.Doc, "    "))
 	}
@@ -254,21 +254,21 @@ func (w *routeQueryWriter[C]) writeTSJSONMethod(decode string) {
 	if w.r.HeadersArg {
 		headerArg = "headers"
 	}
-	decodeArg := ""
-	if decode != "" {
-		decodeArg = ", " + decode
+	validate := "validate" + typeName(w.r.Resp)
+	if w.r.IsArray {
+		validate = fmt.Sprintf("(v) => validateArray(v, %q, %s)", respType, validate)
 	}
 
 	tsPath := w.tsPath()
 	if w.r.Query != nil {
 		fmt.Fprintf(w.b, "    %s: (%s): Promise<%s> => {\n", w.r.Name, strings.Join(args, ", "), respType)
 		w.writeTSQuery()
-		fmt.Fprintf(w.b, "      return request<%s>(%q, %s + (search.size ? `?${search}` : \"\"), %s, %s, signal%s);\n", respType, w.r.Method, tsPath, bodyArg, headerArg, decodeArg)
+		fmt.Fprintf(w.b, "      return request<%s>(%q, %s + (search.size ? `?${search}` : \"\"), %s, %s, signal, %s);\n", respType, w.r.Method, tsPath, bodyArg, headerArg, validate)
 		w.b.WriteString("    },\n")
 		return
 	}
 
-	fmt.Fprintf(w.b, "    %s: (%s): Promise<%s> => request<%s>(%q, %s, %s, %s, signal%s),\n", w.r.Name, strings.Join(args, ", "), respType, respType, w.r.Method, tsPath, bodyArg, headerArg, decodeArg)
+	fmt.Fprintf(w.b, "    %s: (%s): Promise<%s> => request<%s>(%q, %s, %s, %s, signal, %s),\n", w.r.Name, strings.Join(args, ", "), respType, respType, w.r.Method, tsPath, bodyArg, headerArg, validate)
 }
 
 // tsQueryType preserves query omission rules independently of JSON presence.
@@ -605,126 +605,4 @@ type queryField struct {
 	field    reflect.StructField
 	owner    reflect.Type // Struct declaring field, for its documentation.
 	optional bool         // A client may leave the parameter out.
-}
-
-// tsDecoders writes the api.gen.ts functions that replace the apidto.Time
-// seconds of a parsed JSON response with Date objects, in place. Each function
-// passes through a value of another shape, such as null.
-type tsDecoders[C ~string] struct {
-	d *docRegistry[C]
-	// helpers holds the generic functions that the expressions call.
-	helpers map[string]struct{}
-	// structs lists each struct whose decode<Name> function an expression calls.
-	structs []reflect.Type
-}
-
-// root returns the decoder expression of a response of t, a JSON array of t
-// with array, or "" when it holds no apidto.Time.
-func (w *tsDecoders[C]) root(t reflect.Type, array bool) (string, error) {
-	expr, err := w.expr(t)
-	if err != nil || expr == "" || !array {
-		return expr, err
-	}
-	w.helpers["decodeArray"] = struct{}{}
-	return "(v) => decodeArray(v, " + expr + ")", nil
-}
-
-// expr returns a function expression decoding a JSON value of t, or "" when t
-// holds no apidto.Time.
-func (w *tsDecoders[C]) expr(t reflect.Type) (string, error) {
-	if ok, err := w.d.reachesTime(t); err != nil || !ok {
-		return "", err
-	}
-	if t == apidtoTimeType {
-		w.helpers["decodeTime"] = struct{}{}
-		return "decodeTime", nil
-	}
-	switch t.Kind() {
-	case reflect.Pointer:
-		return w.expr(t.Elem())
-	case reflect.Slice, reflect.Array, reflect.Map:
-		inner, err := w.expr(t.Elem())
-		if err != nil {
-			return "", err
-		}
-		helper := "decodeRecord"
-		if t.Kind() != reflect.Map {
-			helper = "decodeArray"
-		}
-		w.helpers[helper] = struct{}{}
-		return "(v) => " + helper + "(v, " + inner + ")", nil
-	default:
-		// Only an SDK struct remains: reachesTime stops at other types.
-		if !slices.Contains(w.structs, t) {
-			w.structs = append(w.structs, t)
-		}
-		return "decode" + typeName(t), nil
-	}
-}
-
-// write emits the helpers that the expressions call, then each struct
-// decoder.
-func (w *tsDecoders[C]) write(b *strings.Builder) error {
-	var fns strings.Builder
-	// Writing a struct decoder may append the structs it calls.
-	for done := 0; done < len(w.structs); {
-		t := w.structs[done]
-		done++
-		fields, err := w.d.schemaFields(t)
-		if err != nil {
-			return err
-		}
-		var entries []string
-		for i := range fields {
-			f := &fields[i]
-			expr, err := w.expr(f.field.Type)
-			if err != nil {
-				return err
-			}
-			if expr != "" {
-				entries = append(entries, fmt.Sprintf("[%q, %s]", f.name, expr))
-			}
-		}
-		w.helpers["decodeObject"] = struct{}{}
-		fmt.Fprintf(&fns, "function decode%s(v: unknown): unknown {\n  return decodeObject(v, [%s]);\n}\n\n", typeName(t), strings.Join(entries, ", "))
-	}
-	if _, ok := w.helpers["decodeTime"]; ok {
-		b.WriteString(`/** Replaces Go apidto.Time seconds since the Unix epoch with a Date, rounded to the millisecond. */
-function decodeTime(v: unknown): unknown {
-  return typeof v === "number" ? new Date(Math.round(v * 1000)) : v;
-}
-
-`)
-	}
-	if _, ok := w.helpers["decodeArray"]; ok {
-		b.WriteString(`function decodeArray(v: unknown, decode: (v: unknown) => unknown): unknown {
-  return Array.isArray(v) ? v.map((e) => decode(e)) : v;
-}
-
-`)
-	}
-	if _, ok := w.helpers["decodeRecord"]; ok {
-		b.WriteString(`function decodeRecord(v: unknown, decode: (v: unknown) => unknown): unknown {
-  if (typeof v === "object" && v !== null) {
-    for (const k of Object.keys(v)) Object.defineProperty(v, k, { value: decode((v as Record<string, unknown>)[k]), enumerable: true, writable: true, configurable: true });
-  }
-  return v;
-}
-
-`)
-	}
-	if _, ok := w.helpers["decodeObject"]; ok {
-		b.WriteString(`function decodeObject(v: unknown, fields: [string, (v: unknown) => unknown][]): unknown {
-  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
-    for (const [k, decode] of fields) {
-      if (Object.prototype.hasOwnProperty.call(v, k)) Object.defineProperty(v, k, { value: decode((v as Record<string, unknown>)[k]), enumerable: true, writable: true, configurable: true });
-    }
-  }
-  return v;
-}
-
-`)
-	}
-	b.WriteString(fns.String())
-	return nil
 }

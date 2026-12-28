@@ -61,7 +61,7 @@
 //
 // Pointer, slice, and map native SSE roots, embedded pointers, embedded
 // structs outside SDKPackagePaths, and Swift dictionary keys that do not map
-// to String are unsupported. TypeScript SSE validators support recursive
+// to String are unsupported. TypeScript validators support recursive
 // structs but not recursive container aliases. Use a wire-specific DTO or
 // special mapping when needed.
 package apispec
@@ -383,7 +383,7 @@ type SSEEvent struct {
 // For a named custom wire type, provide source for each selected language and
 // use the Go type's name in the corresponding type mapping. The consumer owns
 // the supplied code and must test that its codecs preserve the wire format.
-// TSValidate supplies SSE validation; TSValidator identifies an exported
+// TSValidate validates it in a response; TSValidator identifies an exported
 // function when that expression calls one from TSSource.
 type SpecialType struct {
 	Type       reflect.Type
