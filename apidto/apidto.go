@@ -21,6 +21,11 @@
 // marshaler interface, and a string of the text form otherwise. Each type is
 // a struct, so no decoder stores a bare number as milliseconds.
 //
+// The protobuf message tag option encodes [Time] as google.protobuf.Timestamp
+// and [Duration] as google.protobuf.Duration. Seconds and nanoseconds round to
+// milliseconds on input. Values outside the standard message ranges are
+// errors. The JSON format remains numeric seconds, independent of ProtoJSON.
+//
 // # Errors
 //
 // An API answers a failed request with an HTTP error status and a JSON
@@ -53,12 +58,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // Time is an instant in milliseconds since the Unix epoch, UTC. Zero is the
 // zero [time.Time], so the Unix epoch itself reads back as the zero
 // [time.Time].
-type Time struct {
+type Time struct { //nolint:recvcheck // Value methods work on map entries. Protobuf decoding updates the receiver.
 	ms int64
 }
 
@@ -130,8 +137,51 @@ func (t Time) MarshalTOML() ([]byte, error) {
 	return secondsText(t.ms), nil
 }
 
+// ProtoMessageType returns the protobuf timestamp name and schema import path.
+func (*Time) ProtoMessageType() (fullName, importPath string) {
+	return "google.protobuf.Timestamp", "google/protobuf/timestamp.proto"
+}
+
+// AppendProto appends the protobuf timestamp payload to dst.
+func (t Time) AppendProto(dst []byte) ([]byte, error) {
+	seconds, ms := t.ms/1000, t.ms%1000
+	if ms < 0 {
+		seconds--
+		ms += 1000
+	}
+	v := protobufTime{seconds: seconds, nanos: int32(ms) * 1_000_000}
+	if err := v.validateTimestamp(); err != nil {
+		return dst, err
+	}
+	return v.append(dst), nil
+}
+
+// UnmarshalProto reads a protobuf timestamp payload and rounds it to the
+// nearest millisecond, breaking ties away from the Unix epoch.
+func (t *Time) UnmarshalProto(src []byte) error {
+	var v protobufTime
+	if err := v.unmarshal(src); err != nil {
+		return err
+	}
+	if err := v.validateTimestamp(); err != nil {
+		return err
+	}
+	// Round a signed fraction so a negative half millisecond rounds down.
+	seconds, nanos := v.seconds, v.nanos
+	if seconds < 0 && nanos != 0 {
+		seconds++
+		nanos -= 1e9
+	}
+	ms := seconds*1000 + time.Duration(nanos).Round(time.Millisecond).Milliseconds()
+	if ms >= (timestampLastSecond+1)*1000 {
+		return errors.New("rounded protobuf timestamp exceeds year 9999")
+	}
+	t.ms = ms
+	return nil
+}
+
 // Duration is an elapsed time in milliseconds.
-type Duration struct {
+type Duration struct { //nolint:recvcheck // Value methods work on map entries. Protobuf decoding updates the receiver.
 	ms int64
 }
 
@@ -188,6 +238,122 @@ func (d *Duration) UnmarshalText(b []byte) error {
 // MarshalTOML writes d as a TOML float of seconds.
 func (d Duration) MarshalTOML() ([]byte, error) {
 	return secondsText(d.ms), nil
+}
+
+// ProtoMessageType returns the protobuf duration name and schema import path.
+func (*Duration) ProtoMessageType() (fullName, importPath string) {
+	return "google.protobuf.Duration", "google/protobuf/duration.proto"
+}
+
+// AppendProto appends the protobuf duration payload to dst.
+func (d Duration) AppendProto(dst []byte) ([]byte, error) {
+	v := protobufTime{seconds: d.ms / 1000, nanos: int32(d.ms%1000) * 1_000_000}
+	if err := v.validateDuration(); err != nil {
+		return dst, err
+	}
+	return v.append(dst), nil
+}
+
+// UnmarshalProto reads a protobuf duration payload and rounds it to the
+// nearest millisecond, breaking ties away from zero.
+func (d *Duration) UnmarshalProto(src []byte) error {
+	var v protobufTime
+	if err := v.unmarshal(src); err != nil {
+		return err
+	}
+	if err := v.validateDuration(); err != nil {
+		return err
+	}
+	// Only the fraction fits in time.Duration for the entire protobuf range.
+	ms := v.seconds*1000 + time.Duration(v.nanos).Round(time.Millisecond).Milliseconds()
+	const limit = (durationMaxSeconds + 1) * 1000
+	if ms <= -limit || ms >= limit {
+		return errors.New("rounded protobuf duration exceeds its range")
+	}
+	d.ms = ms
+	return nil
+}
+
+const (
+	timestampFirstSecond = -62_135_596_800 // Start of year 1.
+	timestampLastSecond  = 253_402_300_799 // Last second of year 9999.
+	durationMaxSeconds   = 315_576_000_000 // 10,000 Julian years in seconds.
+)
+
+// protobufTime holds the fields shared by the two protobuf time messages.
+type protobufTime struct {
+	seconds int64
+	nanos   int32
+}
+
+func (t *protobufTime) validateTimestamp() error {
+	if t.seconds < timestampFirstSecond || t.seconds > timestampLastSecond {
+		return fmt.Errorf("timestamp seconds %d out of range", t.seconds)
+	}
+	if t.nanos < 0 || t.nanos >= 1e9 {
+		return fmt.Errorf("timestamp nanos %d out of range", t.nanos)
+	}
+	return nil
+}
+
+func (t *protobufTime) validateDuration() error {
+	if t.seconds < -durationMaxSeconds || t.seconds > durationMaxSeconds {
+		return fmt.Errorf("duration seconds %d out of range", t.seconds)
+	}
+	if t.nanos <= -1e9 || t.nanos >= 1e9 {
+		return fmt.Errorf("duration nanos %d out of range", t.nanos)
+	}
+	if (t.seconds < 0 && t.nanos > 0) || (t.seconds > 0 && t.nanos < 0) {
+		return errors.New("duration seconds and nanos have different signs")
+	}
+	return nil
+}
+
+func (t *protobufTime) append(dst []byte) []byte {
+	if t.seconds != 0 {
+		dst = append(dst, 8)                                 // Varint tag for seconds (field 1).
+		dst = protowire.AppendVarint(dst, uint64(t.seconds)) //nolint:gosec // Encode the two's-complement bits.
+	}
+	if t.nanos != 0 {
+		dst = append(dst, 16)                              // Varint tag for nanos (field 2).
+		dst = protowire.AppendVarint(dst, uint64(t.nanos)) //nolint:gosec // Encode the sign-extended two's-complement bits.
+	}
+	return dst
+}
+
+func (t *protobufTime) unmarshal(src []byte) error {
+	for len(src) != 0 {
+		num, typ, n := protowire.ConsumeTag(src)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		if !num.IsValid() {
+			return fmt.Errorf("invalid field number %d", num)
+		}
+		src = src[n:]
+		if num != 1 && num != 2 {
+			n := protowire.ConsumeFieldValue(num, typ, src)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+			src = src[n:]
+			continue
+		}
+		if typ != protowire.VarintType {
+			return fmt.Errorf("field %d: wire type %d, expected varint", num, typ)
+		}
+		x, n := protowire.ConsumeVarint(src)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		if num == 1 {
+			t.seconds = int64(x) //nolint:gosec // Interpret the wire bits as a two's-complement int64.
+		} else {
+			t.nanos = int32(x) //nolint:gosec // Protobuf int32 uses the low 32 bits.
+		}
+		src = src[n:]
+	}
+	return nil
 }
 
 // secondsText returns ms as the shortest decimal number of seconds.

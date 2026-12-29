@@ -38,11 +38,13 @@ import (
 )
 
 type outputPaths struct {
-	TypeScriptDir string
-	KotlinDir     string
-	SwiftDir      string
-	MarkdownFile  string
-	OpenAPIFile   string
+	TypeScriptDir   string
+	KotlinDir       string
+	SwiftDir        string
+	MarkdownFile    string
+	OpenAPIFile     string
+	ProtobufFile    string
+	ProtobufPackage string
 }
 
 // validate checks emitter requirements after Config.Validate succeeds.
@@ -157,6 +159,9 @@ func (o *outputPaths) validateRoute(route *apispec.Route) error {
 	reserved := []string{}
 	if o.TypeScriptDir != "" && !route.IsSSE {
 		reserved = append(reserved, "signal")
+		if route.ProtobufResponse {
+			reserved = append(reserved, "protobufResponses")
+		}
 	}
 	if route.Query != nil {
 		reserved = append(reserved, "query")
@@ -281,12 +286,20 @@ type API struct {
 // All contents of outputDir are generated, including language package manifests.
 // Each API must have its own non-overlapping output directory. The output contains
 // API.<version>.md references, API.<version>.openapi.json OpenAPI 3.2 documents,
-// and selected ts, kotlin, and swift packages.
+// optional API.<version>.proto schemas, and selected ts, kotlin, and swift packages.
 func NewAPI(outputDir, name string, versions ...Version) API {
 	return API{outputDir: filepath.Clean(outputDir), name: name, versions: slices.Clone(versions)}
 }
 
 // Generate prepares every version and manifest, then updates the package.
+//
+// With [apispec.Config.ProtobufRoots] configured, each version also emits API.<version>.proto.
+// The proto3 package is the lowercased SDK name followed by the version.
+// Released protobuf messages must remain present. Fields must keep their
+// names, numbers, types and cardinality, or reserve their retired numbers.
+// OpenAPI records the wire contract in x-protobuf-* extensions, including
+// x-protobuf-number on each property. [apispec.Config.AcceptBreaks] cannot
+// waive protobuf schema changes.
 //
 // Inside a Git work tree, preparation compares each version's OpenAPI document
 // with the one in the most recent tag reachable from HEAD and fails on a change
@@ -455,8 +468,10 @@ func (api *API) prepare() (*preparedOutput, error) {
 	p := &preparedPackage{api: api, versions: versions, langs: langs, out: &preparedOutput{files: map[string]string{}}}
 	for _, version := range versions {
 		paths := outputPaths{
-			MarkdownFile: filepath.Join(api.outputDir, "API."+version.name+".md"),
-			OpenAPIFile:  api.openAPIFile(version.name),
+			MarkdownFile:    filepath.Join(api.outputDir, "API."+version.name+".md"),
+			OpenAPIFile:     api.openAPIFile(version.name),
+			ProtobufFile:    api.protobufFile(version.name),
+			ProtobufPackage: strings.ToLower(api.name) + "." + version.name,
 		}
 		if slices.Contains(langs, TypeScript) {
 			paths.TypeScriptDir = filepath.Join(api.outputDir, "ts", version.name)
@@ -482,6 +497,10 @@ func (api *API) prepare() (*preparedOutput, error) {
 
 func (api *API) openAPIFile(version string) string {
 	return filepath.Join(api.outputDir, "API."+version+".openapi.json")
+}
+
+func (api *API) protobufFile(version string) string {
+	return filepath.Join(api.outputDir, "API."+version+".proto")
 }
 
 // preparedPackage is the output of a package whose versions and languages
@@ -519,6 +538,9 @@ func (p *preparedPackage) checkCompatibility() error {
 			cur, err := parseSurface([]byte(p.out.files[path]))
 			if err != nil {
 				return fmt.Errorf("version %s: %w", version.name, err)
+			}
+			if err := old.protobuf.checkCompatibility(&cur.protobuf); err != nil {
+				return fmt.Errorf("version %s protobuf breaking change since %s: %w", version.name, base.tag, err)
 			}
 			found = old.breaks(cur)
 		}
@@ -861,6 +883,24 @@ func (v *versionSource[C]) render(output *outputPaths, sink *preparedOutput) err
 		return fmt.Errorf("invalid SDK types: %w", err)
 	}
 
+	doc, err := newOpenAPIDocument(docs, types)
+	if err != nil {
+		return fmt.Errorf("OpenAPI document: %w", err)
+	}
+	if len(cfg.ProtobufRoots) != 0 || len(cfg.ProtobufReserved) != 0 {
+		src, responses, err := doc.protobufSchema(types, output.ProtobufPackage)
+		if err != nil {
+			return fmt.Errorf("protobuf schema: %w", err)
+		}
+		docs.protobufResponses = responses
+		if err := sink.write(output.ProtobufFile, src); err != nil {
+			return err
+		}
+	}
+	if err := doc.write(output.OpenAPIFile, v.name, sink); err != nil {
+		return fmt.Errorf("OpenAPI document: %w", err)
+	}
+
 	for i := range cfg.SpecialTypes {
 		special := &cfg.SpecialTypes[i]
 		name := typeName(special.Type)
@@ -905,15 +945,6 @@ func (v *versionSource[C]) render(output *outputPaths, sink *preparedOutput) err
 	if output.MarkdownFile != "" {
 		if err := docs.generateMarkdownDoc(output.MarkdownFile, sink); err != nil {
 			return err
-		}
-	}
-	if output.OpenAPIFile != "" {
-		doc, err := newOpenAPIDocument(docs)
-		if err == nil {
-			err = doc.write(output.OpenAPIFile, v.name, sink)
-		}
-		if err != nil {
-			return fmt.Errorf("OpenAPI document: %w", err)
 		}
 	}
 	return nil

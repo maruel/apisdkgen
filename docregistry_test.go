@@ -55,6 +55,11 @@ type Task struct {
 	ID string `json:"id"`
 }
 
+// Error reproduces API DTO names colliding with Swift's error protocol.
+type Error struct {
+	Message string `json:"message"`
+}
+
 type testGeneratedErrorCode string
 
 const (
@@ -364,6 +369,7 @@ func testGeneratedClients(t *testing.T) {
 	t.Run("MCP", testMCPClients)
 	t.Run("SSE", testSSEClients)
 	t.Run("typed queries", testTypedQueryClients)
+	t.Run("protobuf", testProtobufClients)
 	t.Run("TypeScript cancellation", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
@@ -1203,7 +1209,7 @@ if (false) client.rawEvents("", handlers);
 		root := t.TempDir()
 		cfg := apispec.Config[string]{
 			SDKPackagePaths: []string{event.PkgPath()},
-			ExtraSeeds:      []reflect.Type{reflect.TypeFor[Task]()},
+			ExtraSeeds:      []reflect.Type{reflect.TypeFor[Task](), reflect.TypeFor[Error]()},
 			ErrorModel:      apispec.ClientErrorModel{TypeName: "testSSEError", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"},
 			Routes: []apispec.Route{
 				{Name: "events", Path: "/events", Resp: event, IsSSE: true, QueryParams: []string{"cursor"}, SSEEvents: named},
@@ -1504,7 +1510,7 @@ func testTypedQueryClients(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				runSwift(t, filepath.Join(root, "swift", "Sources", "QuerySDKV1"), []string{"ApiClient.swift", "Types.swift", fixture}, server.URL)
+				runSwift(t, filepath.Join(root, "swift", "Sources", "QuerySDKV1"), []string{"ApiClient.swift", "Types.swift", fixture, filepath.Join(filepath.Dir(fixture), "HTTPTransport.swift")}, server.URL)
 			}
 		})
 	}

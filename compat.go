@@ -37,14 +37,13 @@ const jsonSchemaDialect = "https://json-schema.org/draft/2020-12/schema"
 // apiSurface is the wire surface of one OpenAPI 3.2 document, normalized so that
 // only what clients send and receive compares.
 type apiSurface struct {
-	routes map[string]*routeShape // Keyed by method, path, and operationId.
-	types  map[string]*typeShape  // Keyed by component schema name.
-	defs   map[string]any         // Canonical schema of each type, to resolve references.
+	protobuf protobufSurface
+	routes   map[string]*routeShape // Keyed by method, path, and operationId.
+	types    map[string]*typeShape  // Keyed by component schema name.
+	defs     map[string]any         // Canonical schema of each type, to resolve references.
 }
 
-// parseSurface reads an OpenAPI 3.2 document. It reads only OpenAPI and JSON
-// Schema semantics, so a document from another apisdkgen release, or another
-// producer, compares like a generated one.
+// parseSurface reads an OpenAPI 3.2 document and its optional protobuf extensions.
 func parseSurface(data []byte) (*apiSurface, error) {
 	doc := &oasDocument{}
 	if err := json.Unmarshal(data, doc); err != nil {
@@ -54,6 +53,11 @@ func parseSurface(data []byte) (*apiSurface, error) {
 		return nil, fmt.Errorf("unsupported OpenAPI version %q; want 3.2.x", doc.OpenAPI)
 	}
 	s := &apiSurface{routes: map[string]*routeShape{}, types: map[string]*typeShape{}, defs: canonicalDefs(doc.Components.Schemas)}
+	pb, err := parseProtobufSurface(doc.ProtobufPackage, doc.Components.Schemas)
+	if err != nil {
+		return nil, err
+	}
+	s.protobuf = pb
 	var reqRoots, respRoots []any
 	for path, item := range doc.Paths {
 		if item == nil {
@@ -143,6 +147,9 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			}
 		}
 		out = o.response.appendResponseChange(out, name+": response", &n.response, r)
+		if o.protobuf && !n.protobuf {
+			out = append(out, name+": protobuf response removed")
+		}
 		if o.sse != n.sse {
 			out = append(out, fmt.Sprintf("%s: SSE changed from %q to %q", name, strconv.FormatBool(o.sse), strconv.FormatBool(n.sse)))
 		}
@@ -194,6 +201,7 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 type routeShape struct {
 	request  schemaShape
 	params   map[string]*paramShape // Keyed by location and name.
+	protobuf bool                   // The route offers a protobuf success representation.
 	response schemaShape            // For SSE, the payload of the default message event.
 	sse      bool
 	events   map[string]schemaShape // Named SSE events and their payloads.
@@ -881,9 +889,10 @@ func reachableSchemas(roots []any, schemas map[string]any) map[string]struct{} {
 // oasDocument is the part of an OpenAPI 3.2 document that the comparison reads.
 // Schemas stay decoded JSON so that every JSON Schema keyword compares.
 type oasDocument struct {
-	OpenAPI    string                  `json:"openapi"`
-	Paths      map[string]*oasPathItem `json:"paths"`
-	Components oasComponents           `json:"components"`
+	ProtobufPackage string                  `json:"x-protobuf-package"`
+	OpenAPI         string                  `json:"openapi"`
+	Paths           map[string]*oasPathItem `json:"paths"`
+	Components      oasComponents           `json:"components"`
 }
 
 // route returns the shape of op and the schemas that its requests and responses
@@ -939,7 +948,13 @@ func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (r *rout
 			delete(r.events, "message")
 		}
 	} else {
-		r.response = success.Content.shape()
+		content := success.Content
+		if content["application/protobuf"] != nil {
+			r.protobuf = true
+			content = maps.Clone(content)
+			delete(content, "application/protobuf")
+		}
+		r.response = content.shape()
 	}
 	return r, req, resp, nil
 }

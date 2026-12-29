@@ -15,6 +15,8 @@ import (
 const (
 	// MediaTypeJSON identifies JSON payloads.
 	MediaTypeJSON = "application/json"
+	// MediaTypeProtobuf identifies binary protobuf messages.
+	MediaTypeProtobuf = "application/protobuf"
 	// MediaTypeSSE identifies server-sent event streams.
 	MediaTypeSSE = "text/event-stream"
 )

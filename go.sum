@@ -294,6 +294,8 @@ github.com/maratori/testableexamples v1.0.1 h1:HfOQXs+XgfeRBJ+Wz0XfH+FHnoY9TVqL6
 github.com/maratori/testableexamples v1.0.1/go.mod h1:XE2F/nQs7B9N08JgyRmdGjYVGqxWwClLPCGSQhXQSrQ=
 github.com/maratori/testpackage v1.1.2 h1:ffDSh+AgqluCLMXhM19f/cpvQAKygKAJXFl9aUjmbqs=
 github.com/maratori/testpackage v1.1.2/go.mod h1:8F24GdVDFW5Ew43Et02jamrVMNXLUNaOynhDssITGfc=
+github.com/maruel/protobuf v0.2.1 h1:3poHD4kD64ma43Z3szseyKfrlQO6DCXQe1ms8BA3xJA=
+github.com/maruel/protobuf v0.2.1/go.mod h1:Ri7wAh7awWC7Hd3qVCkbqIsGcaVPt/g0Xyax879KJDo=
 github.com/maruel/release v0.1.10 h1:SpB7ZcpBVjnk8nmHYfODw6JGicsZR0R7w7YNLZyBBMQ=
 github.com/maruel/release v0.1.10/go.mod h1:c6R9iii8zTXfGFl6eiAESqVuuIo4eSAiS6Bti9cbpMM=
 github.com/maruel/roundtrippers v0.7.0 h1:UHXyDLWrfMCPDG4Nwgmg4G3iG7FCg90cnQaJMA1LX20=

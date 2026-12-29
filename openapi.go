@@ -1,4 +1,4 @@
-// OpenAPI 3.2 document generation for each API version.
+// OpenAPI 3.2 documents and integration with the proto3 schema generator.
 
 package apisdkgen
 
@@ -9,10 +9,13 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/maruel/apisdkgen/apidto"
 	"github.com/maruel/apisdkgen/apispec"
+	"github.com/maruel/protobuf"
 )
 
 // openAPIVersion is the OpenAPI Specification version of generated documents.
@@ -20,10 +23,11 @@ const openAPIVersion = "3.2.0"
 
 // openAPIObject is the root of an OpenAPI 3.2 description.
 type openAPIObject struct {
-	OpenAPI    string                      `json:"openapi"`
-	Info       openAPIInfo                 `json:"info"`
-	Paths      map[string]*openAPIPathItem `json:"paths"`
-	Components openAPIComponents           `json:"components"`
+	ProtobufPackage string                      `json:"x-protobuf-package,omitempty"`
+	OpenAPI         string                      `json:"openapi"`
+	Info            openAPIInfo                 `json:"info"`
+	Paths           map[string]*openAPIPathItem `json:"paths"`
+	Components      openAPIComponents           `json:"components"`
 }
 
 type openAPIInfo struct {
@@ -130,7 +134,8 @@ func openAPIPath(path string) string {
 type openAPIDocument[C ~string] struct {
 	d *docRegistry[C]
 	// schemas holds the component schemas keyed by type name.
-	schemas map[string]*jsonSchema
+	schemas         map[string]*jsonSchema
+	protobufPackage string
 	// errors holds the component error responses keyed by name; empty without
 	// routes.
 	errors map[string]*openAPIResponse
@@ -141,11 +146,7 @@ type openAPIDocument[C ~string] struct {
 
 // newOpenAPIDocument derives the components of the API version that d
 // describes.
-func newOpenAPIDocument[C ~string](d *docRegistry[C]) (*openAPIDocument[C], error) {
-	types, err := walkSDKTypes(d.cfg, sdkSeedTypes(d.cfg))
-	if err != nil {
-		return nil, err
-	}
+func newOpenAPIDocument[C ~string](d *docRegistry[C], types []reflect.Type) (*openAPIDocument[C], error) {
 	schemas, err := d.definitions(types)
 	if err != nil {
 		return nil, err
@@ -157,6 +158,84 @@ func newOpenAPIDocument[C ~string](d *docRegistry[C]) (*openAPIDocument[C], erro
 	return o, nil
 }
 
+// protobufSchema annotates the OpenAPI components and generates the matching proto3 declarations.
+func (o *openAPIDocument[C]) protobufSchema(types []reflect.Type, pkg string) (string, []protobufMessage, error) {
+	o.protobufPackage = pkg
+	cfg := o.d.cfg
+	for _, root := range cfg.ProtobufRoots {
+		if !slices.Contains(types, root) {
+			return "", nil, fmt.Errorf("protobuf root %v is not a generated SDK type", root)
+		}
+	}
+	desc, err := protobuf.Describe(cfg.ProtobufRoots...)
+	if err != nil {
+		return "", nil, err
+	}
+	src, err := desc.Schema(protobuf.SchemaOptions{Package: pkg, Reserved: cfg.ProtobufReserved})
+	if err != nil {
+		return "", nil, err
+	}
+	messages := make(map[reflect.Type]protobufMessage)
+	for m := range desc.Messages() {
+		fields, err := sdkFields(cfg, m.Type)
+		if err != nil {
+			return "", nil, fmt.Errorf("%s: %w", m.Type, err)
+		}
+		visible := make(map[int]int, len(fields))
+		for i := range fields {
+			f := &fields[i]
+			if len(f.index) != 1 {
+				return "", nil, fmt.Errorf("%s.%s: promoted JSON fields need a named protobuf field", m.Type, f.name)
+			}
+			if f.field.Type.Kind() == reflect.Slice && f.omitZero && !f.omitEmpty {
+				return "", nil, fmt.Errorf("%s.%s: protobuf cannot distinguish nil and empty slices for omitzero", m.Type, f.name)
+			}
+			visible[f.index[0]] = i
+		}
+		msg := protobufMessage{Type: m.Type, Fields: make([]protobufField, len(fields))}
+		schema := o.schemas[typeName(m.Type)]
+		if schema == nil {
+			return "", nil, fmt.Errorf("missing OpenAPI schema for %s", m.Type)
+		}
+		schema.ProtobufMessage = m.Type.Name()
+		schema.ProtobufReserved = slices.Sorted(slices.Values(cfg.ProtobufReserved[m.Type]))
+		for f := range m.Fields() {
+			sf := m.Type.Field(f.Index)
+			i, ok := visible[f.Index]
+			if !ok {
+				return "", nil, fmt.Errorf("%s.%s: protobuf field is hidden from JSON", m.Type, sf.Name)
+			}
+			delete(visible, f.Index)
+			field := &fields[i]
+			msg.Fields[i] = protobufField{GoName: sf.Name, Number: int(f.Number), Name: field.name, Type: sf.Type, Kind: f.Kind, Repeated: f.Repeated, OmitZero: field.omitEmpty || field.omitZero}
+			if err := msg.Fields[i].configure(cfg, field, &f); err != nil {
+				return "", nil, fmt.Errorf("%s: %w", m.Type, err)
+			}
+			prop := schema.Properties[field.name]
+			if prop == nil {
+				return "", nil, fmt.Errorf("%s: missing OpenAPI property for %s", m.Type, f.Name)
+			}
+			prop.protobufProperty = protobufProperty{
+				Number: int(f.Number),
+				Name:   f.Name,
+				Type:   f.TypeName(pkg),
+				Label:  f.Label(),
+			}
+		}
+		for i := range fields {
+			if _, ok := visible[fields[i].index[0]]; ok {
+				return "", nil, fmt.Errorf("%s.%s: missing protobuf field number", m.Type, fields[i].field.Name)
+			}
+		}
+		messages[m.Type] = msg
+	}
+	responses, err := protobufResponseMessages(cfg.Routes, messages)
+	if err != nil {
+		return "", nil, err
+	}
+	return src, responses, nil
+}
+
 // write writes the OpenAPI 3.2 description of one API version. It shares the
 // JSON presence, nullability, query, and type discovery rules of the Markdown
 // reference.
@@ -166,10 +245,11 @@ func (o *openAPIDocument[C]) write(path, version string, out *preparedOutput) er
 		title = "API"
 	}
 	root := &openAPIObject{
-		OpenAPI:    openAPIVersion,
-		Info:       openAPIInfo{Title: title, Version: version, Description: o.d.cfg.APIDocIntro},
-		Paths:      map[string]*openAPIPathItem{},
-		Components: openAPIComponents{Schemas: o.schemas, Responses: o.errors},
+		ProtobufPackage: o.protobufPackage,
+		OpenAPI:         openAPIVersion,
+		Info:            openAPIInfo{Title: title, Version: version, Description: o.d.cfg.APIDocIntro},
+		Paths:           map[string]*openAPIPathItem{},
+		Components:      openAPIComponents{Schemas: o.schemas, Responses: o.errors},
 	}
 	names := map[string]int{}
 	for i := range o.d.cfg.Routes {
@@ -311,6 +391,9 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 	} else {
 		op.Responses["200"] = &openAPIResponse{Description: "Success.", Content: map[string]*openAPIMediaType{"application/json": {Schema: resp}}}
 	}
+	if r.ProtobufResponse {
+		op.Responses["200"].Content[apidto.MediaTypeProtobuf] = &openAPIMediaType{}
+	}
 	maps.Copy(op.Responses, o.errorRefs)
 	if !r.SkipContentNegotiation {
 		if op.Responses["406"] == nil {
@@ -325,7 +408,11 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 
 // jsonSchema is a JSON Schema 2020-12 object as embedded in OpenAPI 3.2.
 type jsonSchema struct {
-	Ref string `json:"$ref,omitempty"`
+	protobufProperty
+
+	ProtobufMessage  string `json:"x-protobuf-message,omitempty"`
+	ProtobufReserved []int  `json:"x-protobuf-reserved,omitempty"`
+	Ref              string `json:"$ref,omitempty"`
 	// Type is a JSON type name, or a list of names when the value admits null.
 	Type                 any                    `json:"type,omitzero"`
 	Format               string                 `json:"format,omitempty"`
@@ -349,11 +436,11 @@ type jsonSchema struct {
 	AnyOf                []*jsonSchema          `json:"anyOf,omitempty"`
 	OneOf                []*jsonSchema          `json:"oneOf,omitempty"`
 
-	// raw is a configured SpecialType.JSONSchema, emitted verbatim.
+	// raw holds the configured [apispec.SpecialType.JSONSchema].
 	raw jsontext.Value
 }
 
-// MarshalJSONTo emits a configured raw schema verbatim and otherwise the fields.
+// MarshalJSONTo preserves the members of configured raw schemas.
 func (s *jsonSchema) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if s.raw != nil {
 		return enc.WriteValue(s.raw)

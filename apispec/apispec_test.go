@@ -52,6 +52,9 @@ func TestConfig(t *testing.T) {
 				change func(*Config[string])
 				want   string
 			}{
+				{"unregistered protobuf response", func(c *Config[string]) {
+					c.Routes = []Route{{Name: "read", Method: "GET", Resp: reflect.TypeFor[testResponse](), ProtobufResponse: true}}
+				}, `routes[0] ("read"): protobuf response must be in ProtobufRoots`},
 				{"nil seed", func(c *Config[string]) { c.ExtraSeeds = []reflect.Type{nil} }, `ExtraSeeds[0]: type must not be nil`},
 				{"nil special type", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{}} }, `SpecialTypes[0]: type must not be nil`},
 				{"duplicate special type", func(c *Config[string]) {
@@ -152,6 +155,8 @@ func TestRoute(t *testing.T) {
 				want   string
 			}{
 				{"invalid name", func(r *Route) { r.Name = "get-event" }, `invalid name "get-event"`},
+				{"protobuf write", func(r *Route) { r.ProtobufResponse = true; r.Method = "POST" }, "protobuf responses require a negotiated unary GET without a request body"},
+				{"protobuf without negotiation", func(r *Route) { r.ProtobufResponse = true; r.SkipContentNegotiation = true }, "protobuf responses require a negotiated unary GET without a request body"},
 				{"missing method", func(r *Route) { r.Method = "" }, "HTTP method is required"},
 				{"unsupported method", func(r *Route) { r.Method = "get" }, `unsupported HTTP method "get"`},
 				{"non-GET SSE", func(r *Route) { r.IsSSE = true; r.Method = "POST" }, "SSE method must be GET"},

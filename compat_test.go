@@ -217,6 +217,11 @@ func TestAPISurface(t *testing.T) {
 		return document(obj{"/tasks": obj{"post": op}}, schemas)
 	}
 	base := operation("create", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))
+	binary := operation("create", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))
+	binary["responses"] = obj{
+		"200": obj{"description": "Success.", "content": obj{"application/json": obj{"schema": ref("Resp")}, "application/protobuf": obj{}}},
+		"500": obj{"$ref": "#/components/responses/error"},
+	}
 	events := func(payload any) *apiSurface {
 		return document(obj{"/events": obj{"get": stream(ref("Resp"), obj{"done": payload, "ping": nil})}}, obj{"Resp": object(id), "Done": object(id)})
 	}
@@ -272,6 +277,7 @@ func TestAPISurface(t *testing.T) {
 				name     string
 				old, cur *apiSurface
 			}{
+				{"protobuf added", routes(base), routes(binary)},
 				{"route and type added", routes(base), document(obj{
 					"/tasks": obj{"post": base, "get": operation("list", nil, obj{"type": []any{"array", "null"}, "items": ref("Resp")})},
 				}, obj{"Req": object(id), "Resp": object(id), "Other": object(id), "U": obj{"type": "array", "items": ref("Resp")}})},
@@ -359,6 +365,7 @@ func TestAPISurface(t *testing.T) {
 				old, cur *apiSurface
 				want     []string
 			}{
+				{"protobuf removed", routes(binary), routes(base), []string{"route POST /tasks create: protobuf response removed"}},
 				{"operationId renamed", routes(base), routes(operation("make", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))), []string{"route POST /tasks create: removed"}},
 				{"request changed", routes(base), routes(operation("create", ref("Other"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))), []string{
 					`route POST /tasks create: request changed from "Req" to "Other"`,

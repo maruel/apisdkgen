@@ -4,7 +4,9 @@ package apisdkgen
 
 import (
 	"cmp"
+	"encoding"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -84,12 +86,56 @@ func withDefaults(specials, defaults []apispec.SpecialType) []apispec.SpecialTyp
 	return out
 }
 
-// lookupSpecial returns the matching SpecialType entry for t, or nil.
+// textScalar identifies candidates for SDK string mapping. sdkStringZero
+// checks the decoder and JSON representation during type discovery.
+func textScalar(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	// An embedding struct can inherit text methods from a field.
+	switch t.Kind() {
+	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		return t.Implements(reflect.TypeFor[encoding.TextMarshaler]())
+	default:
+		return false
+	}
+}
+
+func sdkStringZero(t reflect.Type) (string, error) {
+	v := reflect.New(t)
+	u, ok := reflect.TypeAssert[encoding.TextUnmarshaler](v)
+	if !ok {
+		return "", fmt.Errorf("*%s must implement encoding.TextUnmarshaler", t)
+	}
+	m, _ := reflect.TypeAssert[encoding.TextMarshaler](v.Elem())
+	b, err := m.MarshalText()
+	if err != nil {
+		return "", fmt.Errorf("%s: marshaling zero as text: %w", t, err)
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("%s: marshaling zero as JSON: %w", t, err)
+	}
+	var s string
+	if data[0] != '"' || json.Unmarshal(data, &s) != nil || s != string(b) {
+		return "", fmt.Errorf("%s: zero must encode as the same string in JSON and text", t)
+	}
+	if err := u.UnmarshalText(b); err != nil || !v.Elem().IsZero() {
+		return "", fmt.Errorf("%s: zero text must decode to Go zero", t)
+	}
+	return s, nil
+}
+
+// lookupSpecial returns the configured mapping or the scalar's SDK defaults.
 func lookupSpecial[C ~string](c *apispec.Config[C], t reflect.Type) *apispec.SpecialType {
 	for i := range c.SpecialTypes {
 		if c.SpecialTypes[i].Type == t {
 			return &c.SpecialTypes[i]
 		}
+	}
+	if textScalar(t) {
+		return &apispec.SpecialType{Type: t, TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", TSValidate: "asString(%[1]s, %[2]q)"}
 	}
 	return nil
 }
@@ -174,6 +220,11 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 			return errors.New("time.Time has no SDK form; use apidto.Time")
 		case durationType:
 			return errors.New("time.Duration has no SDK form; use apidto.Duration")
+		}
+		if textScalar(t) && !hasSpecial(c.SpecialTypes, t) {
+			if _, err := sdkStringZero(t); err != nil {
+				return fmt.Errorf("%w; configure SpecialTypes for a different SDK mapping", err)
+			}
 		}
 		if t.Kind() != reflect.Pointer && lookupSpecial(c, t) == nil && jsonMarshals(t) {
 			return fmt.Errorf("%s has a custom JSON or text marshaler; configure SpecialTypes", t)
@@ -481,6 +532,14 @@ func (v *sdkTypeValidator[C]) names() error {
 		ktReserved[n] = struct{}{}
 	}
 	swReserved := map[string]struct{}{}
+	for i := range v.d.cfg.Routes {
+		if !v.d.cfg.Routes[i].ProtobufResponse {
+			continue
+		}
+		ktReserved["ProtobufResponseReader"] = struct{}{}
+		swReserved["ProtobufReader"] = struct{}{}
+		break
+	}
 	if hasTypedQueries(v.d.cfg) {
 		for _, n := range []string{"CoreFoundation", "Foundation", "Swift"} {
 			swReserved[n] = struct{}{}

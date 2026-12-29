@@ -106,7 +106,7 @@ func (w *routeWriter) tsPath() string {
 // templates for paths with parameters and appends URL-encoded query values.
 func (w *routeWriter) kotlinPath() string {
 	var b strings.Builder
-	quoted := kotlinStringLiteral(w.r.Path)
+	quoted := nativeStringLiteral(w.r.Path, Kotlin)
 	b.WriteString(pathParamRe.ReplaceAllStringFunc(quoted[1:len(quoted)-1], func(match string) string {
 		name := match[1 : len(match)-1]
 		return "$" + name
@@ -258,6 +258,9 @@ func (w *routeQueryWriter[C]) writeTSJSONMethod() {
 	if w.r.IsArray {
 		validate = fmt.Sprintf("(v) => validateArray(v, %q, %s)", respType, validate)
 	}
+	if w.r.ProtobufResponse {
+		validate += ", protobufResponses.decode" + typeName(w.r.Resp)
+	}
 
 	tsPath := w.tsPath()
 	if w.r.Query != nil {
@@ -398,6 +401,9 @@ func (w *routeQueryWriter[C]) writeKotlinJSONFunc() {
 		}
 		headersArg += ", decode = { json.decodeFromString(" + serializer + ", it) }"
 	}
+	if w.r.ProtobufResponse {
+		headersArg += ", decodeProtobuf = { decode" + typeName(w.r.Resp) + "Protobuf(ProtobufResponseReader(it)) }"
+	}
 	reqExpr := "json.encodeToString(req)"
 	if hasReq {
 		if serializer, ok := w.d.kotlinRootSerializer(w.r.Req); ok {
@@ -406,11 +412,11 @@ func (w *routeQueryWriter[C]) writeKotlinJSONFunc() {
 	}
 	switch {
 	case hasReq:
-		fmt.Fprintf(w.b, "    suspend fun %s(%s): %s = request(%q, %s, %s%s)\n", w.r.Name, sig, respType, w.r.Method, ktPath, reqExpr, headersArg)
+		fmt.Fprintf(w.b, "    suspend fun %s(%s): %s = request(%s, %s, %s%s)\n", w.r.Name, sig, respType, nativeStringLiteral(w.r.Method, Kotlin), ktPath, reqExpr, headersArg)
 	case w.r.HeadersArg:
-		fmt.Fprintf(w.b, "    suspend fun %s(%s): %s = request(%q, %s%s)\n", w.r.Name, sig, respType, w.r.Method, ktPath, headersArg)
+		fmt.Fprintf(w.b, "    suspend fun %s(%s): %s = request(%s, %s%s)\n", w.r.Name, sig, respType, nativeStringLiteral(w.r.Method, Kotlin), ktPath, headersArg)
 	default:
-		fmt.Fprintf(w.b, "    suspend fun %s(%s): %s = request(%q, %s%s)\n", w.r.Name, sig, respType, w.r.Method, ktPath, headersArg)
+		fmt.Fprintf(w.b, "    suspend fun %s(%s): %s = request(%s, %s%s)\n", w.r.Name, sig, respType, nativeStringLiteral(w.r.Method, Kotlin), ktPath, headersArg)
 	}
 }
 func (w *routeQueryWriter[C]) writeKotlinSSEFunc() {
@@ -435,7 +441,7 @@ func (w *routeQueryWriter[C]) writeKotlinSSEFunc() {
 		w.b.WriteString("        when (type) {\n")
 		fmt.Fprintf(w.b, "            \"message\" -> %s\n", w.d.kotlinDecode(w.r.Resp, "data"))
 		for _, e := range w.r.SSEEvents {
-			fmt.Fprintf(w.b, "            %s -> { ", kotlinStringLiteral(e.Name))
+			fmt.Fprintf(w.b, "            %s -> { ", nativeStringLiteral(e.Name, Kotlin))
 			if e.Resp == nil {
 				fmt.Fprintf(w.b, "%s?.invoke()", e.Handler)
 			} else {
@@ -486,10 +492,13 @@ func (w *routeQueryWriter[C]) writeSwiftJSONFunc() {
 	if w.r.HeadersArg {
 		headersArg = ", headers: headers"
 	}
+	if w.r.ProtobufResponse {
+		headersArg += ", protobufDecoder: " + respType + ".decodeProtobuf"
+	}
 	if hasReq {
-		fmt.Fprintf(w.b, "        try await request(%q, path: %s, body: try encoder.encode(req)%s)\n", w.r.Method, swiftPath, headersArg)
+		fmt.Fprintf(w.b, "        try await request(%s, path: %s, body: try encoder.encode(req)%s)\n", nativeStringLiteral(w.r.Method, Swift), swiftPath, headersArg)
 	} else {
-		fmt.Fprintf(w.b, "        try await request(%q, path: %s%s)\n", w.r.Method, swiftPath, headersArg)
+		fmt.Fprintf(w.b, "        try await request(%s, path: %s%s)\n", nativeStringLiteral(w.r.Method, Swift), swiftPath, headersArg)
 	}
 	w.b.WriteString("    }\n")
 }
@@ -508,7 +517,7 @@ func (w *routeQueryWriter[C]) writeSwiftSSEFunc() {
 	args = append(args, routeSwiftSSECallbackArgs(w.r, w.d.rootType(Swift))...)
 	swiftPath := w.swiftPath()
 	respType := w.d.routeJSONType(w.r.Resp, false, Swift)
-	fmt.Fprintf(w.b, "    public func %s(%s) -> AsyncThrowingStream<%s, Error> {\n", w.r.Name, strings.Join(args, ", "), respType)
+	fmt.Fprintf(w.b, "    public func %s(%s) -> AsyncThrowingStream<%s, Swift.Error> {\n", w.r.Name, strings.Join(args, ", "), respType)
 	indent, result := "        ", ""
 	if w.r.Query != nil {
 		w.b.WriteString("        do {\n")
@@ -518,7 +527,7 @@ func (w *routeQueryWriter[C]) writeSwiftSSEFunc() {
 	if len(w.r.SSEEvents) != 0 {
 		fmt.Fprintf(w.b, "%s%snamedSSEStream(path: %s, lastEventID: lastEventID, onEventID: onEventID) { type, data in\n%s    switch type {\n%s    case \"message\": return try self.decoder.decode(%s.self, from: data)\n", indent, result, swiftPath, indent, indent, respType)
 		for _, e := range w.r.SSEEvents {
-			fmt.Fprintf(w.b, "%s    case %q: ", indent, e.Name)
+			fmt.Fprintf(w.b, "%s    case %s: ", indent, nativeStringLiteral(e.Name, Swift))
 			if e.Resp == nil {
 				fmt.Fprintf(w.b, "%s?()", e.Handler)
 			} else {
@@ -549,7 +558,7 @@ func (w *routeQueryWriter[C]) writeSwiftReconnectingFunc() {
 	}
 	args = append(args, routeSwiftSSECallbackArgs(w.r, w.d.rootType(Swift))...)
 	reconnectName := w.r.Name + "Reconnecting"
-	fmt.Fprintf(w.b, "    public func %s(%s) -> AsyncThrowingStream<%s, Error> {\n",
+	fmt.Fprintf(w.b, "    public func %s(%s) -> AsyncThrowingStream<%s, Swift.Error> {\n",
 		reconnectName, strings.Join(args, ", "), w.d.routeJSONType(w.r.Resp, false, Swift))
 	wrapQuery := w.r.Query != nil && len(w.r.SSEEvents) == 0
 	indent := "        "
@@ -583,7 +592,7 @@ func (w *routeQueryWriter[C]) kotlinQueryPath(path string) string {
 	pairs := make([]string, 0, len(w.fields))
 	for i := range w.fields {
 		f := &w.fields[i]
-		pairs = append(pairs, fmt.Sprintf("%s to %s", kotlinStringLiteral(f.name), kotlinStringLiteral(f.jsonName)))
+		pairs = append(pairs, fmt.Sprintf("%s to %s", nativeStringLiteral(f.name, Kotlin), nativeStringLiteral(f.jsonName, Kotlin)))
 	}
 	return "this.queryPath(" + path + ", query, mapOf(" + strings.Join(pairs, ", ") + "))"
 }
@@ -592,7 +601,7 @@ func (w *routeQueryWriter[C]) swiftQueryPath(path string) string {
 	pairs := make([]string, 0, len(w.fields))
 	for i := range w.fields {
 		f := &w.fields[i]
-		pairs = append(pairs, fmt.Sprintf("(%q, %q)", f.name, f.jsonName))
+		pairs = append(pairs, fmt.Sprintf("(%s, %s)", nativeStringLiteral(f.name, Swift), nativeStringLiteral(f.jsonName, Swift)))
 	}
 	return "try self.queryPath(" + path + ", query, [" + strings.Join(pairs, ", ") + "])"
 }

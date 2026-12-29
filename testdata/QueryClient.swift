@@ -1,31 +1,5 @@
 // Exercises typed URL queries independently of JSON bodies and SSE responses.
 import Foundation
-@_exported import FoundationNetworking
-
-// Query fixtures are bounded single-event responses; lifecycle tests use SSETransport.swift.
-extension URLSession {
-    struct AsyncBytes: AsyncSequence {
-        typealias Element = UInt8
-        let data: Data
-        let task: URLSessionDataTask
-        struct Iterator: AsyncIteratorProtocol {
-            var iterator: Data.Iterator
-            mutating func next() async throws -> UInt8? { iterator.next() }
-        }
-        func makeAsyncIterator() -> Iterator { Iterator(iterator: data.makeIterator()) }
-    }
-    func bytes(for request: URLRequest) async throws -> (AsyncBytes, URLResponse) {
-        try await withCheckedThrowingContinuation { continuation in
-            var task: URLSessionDataTask?
-            task = dataTask(with: request) { data, response, error in
-                if let error { continuation.resume(throwing: error); return }
-                guard let data, let response, let task else { continuation.resume(throwing: URLError(.badServerResponse)); return }
-                continuation.resume(returning: (AsyncBytes(data: data, task: task), response))
-            }
-            task?.resume()
-        }
-    }
-}
 
 @main private struct QueryClient {
     static func main() async throws {

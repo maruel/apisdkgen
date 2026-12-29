@@ -997,6 +997,8 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		Token   string
 	}
 	type Foundation struct{}
+	type ProtobufReader struct{}
+	type ProtobufResponseReader struct{}
 	type ErrorDetails struct{}
 	type É string //nolint:asciicheck // The reflected name exercises ASCII validation.
 	aliasSource := t.TempDir()
@@ -1025,6 +1027,13 @@ func testGenerateInvalidSpecification(t *testing.T) {
 				c.Routes[0].SSEEvents = []apispec.SSEEvent{{Name: "data", Handler: "onData", Resp: eventResp}}
 			}
 		}
+	}
+	protoReader := func(t reflect.Type) Version {
+		return specVersion(func(c *apispec.Config[string]) {
+			c.Routes[0].Resp = t
+			c.Routes[0].ProtobufResponse = true
+			c.ProtobufRoots = []reflect.Type{t}
+		})
 	}
 	for _, tc := range []*struct {
 		name    string
@@ -1098,6 +1107,8 @@ func testGenerateInvalidSpecification(t *testing.T) {
 			c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testQueryIDs](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[testQueryInputQuery]())
 		}), `invalid SDK types: generated query type name "testQueryInputQuery" for apisdkgen.testQueryInput conflicts with apisdkgen.testQueryInputQuery`},
+		{"Kotlin protobuf reader", Kotlin, protoReader(reflect.TypeFor[ProtobufResponseReader]()), `invalid SDK types: generated Kotlin type name "ProtobufResponseReader" conflicts with a generated declaration`},
+		{"Swift protobuf reader", Swift, protoReader(reflect.TypeFor[ProtobufReader]()), `invalid SDK types: generated Swift type name "ProtobufReader" conflicts with a generated declaration`},
 		{"Swift module name", Swift, specVersion(func(c *apispec.Config[string]) {
 			c.Routes[0].Query = reflect.TypeFor[testEmbeddedQueryFields]()
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[Foundation]())

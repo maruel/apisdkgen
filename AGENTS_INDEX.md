@@ -11,7 +11,7 @@ Generated from first-line comments by `scripts/update_agents_file_index.py`. Do 
 - `README.md`: apisdkgen - Go API and storage contract generator
 - `RELEASE_NOTES.md`: Pending apisdkgen release notes
 - `apidto/apidto.go`: Shared contract types: millisecond Time and Duration, JSON/TOML/text codecs, ErrorResponse, request IDs
-- `apidto/apidto_test.go`: Tests for the millisecond JSON, text and TOML codecs and the time package conversions.
+- `apidto/apidto_test.go`: Tests for the millisecond JSON, text, TOML and protobuf codecs and the time package conversions.
 - `apidto/error.go`: REST API error format, the server error that produces it, and the request ID middleware.
 - `apidto/error_test.go`: Tests for the error response wire format and the server error.
 - `apidto/negotiation.go`: HTTP request and success response media type negotiation.
@@ -25,7 +25,14 @@ Generated from first-line comments by `scripts/update_agents_file_index.py`. Do 
 - `docregistry.go`: Documentation registry and SDK output generation methods.
 - `docregistry_test.go`: Tests for generated client behavior and JSON field selection.
 - `genconfig.go`: SDK generation configuration and configured type helpers.
-- `openapi.go`: OpenAPI 3.2 document generation for each API version.
+- `openapi.go`: OpenAPI 3.2 documents and integration with the proto3 schema generator.
+- `protobuf.go`: Protobuf field validation, wire metadata and SDK response graph selection.
+- `protobuf_compat.go`: Released-schema compatibility checks for the protobuf metadata in OpenAPI.
+- `protobuf_compat_test.go`: Tests for released protobuf compatibility from OpenAPI components.
+- `protobuf_kotlin.go`: Kotlin protobuf response decoders for explicitly selected SDK message graphs.
+- `protobuf_swift.go`: Swift client decoders for explicitly negotiated protobuf responses.
+- `protobuf_test.go`: Tests for protobuf field coverage, generated schemas and release baselines.
+- `protobuf_ts.go`: Dependency-free TypeScript decoders for opted-in protobuf responses.
 - `pyproject.toml`: Locked Python development tools and repository script checks.
 - `routedef.go`: Route definition and generated client method emitters.
 - `scripts/check-staged.sh`: Checks staged Go and shell files without validating a different worktree snapshot.

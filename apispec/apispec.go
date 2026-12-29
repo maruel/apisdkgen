@@ -16,11 +16,16 @@
 // bytes is a base64 string, "" when nil. Two fields of one struct sharing a
 // name, an embedded map or [jsontext.Value], which holds unknown members, and the
 // string and format options are unsupported. A type with a JSON or text codec
-// needs a [SpecialType] entry; storage describes time.Time and
+// needs a [SpecialType] entry with the following exception for SDKs.
+// SDKs infer a string for a scalar implementing [encoding.TextMarshaler]
+// whose pointer implements [encoding.TextUnmarshaler]. Its JSON encoding
+// must match its text as a string for every value. The generator checks
+// this and the text round trip for the zero value.
+// Storage describes time.Time and
 // [jsontext.Value] without one. SDKs map any and [jsontext.Value], the same
 // type as encoding/json's RawMessage, to any JSON value: unknown in TypeScript, JsonElement
 // in Kotlin, and JSONValue in Swift; an entry for them replaces that mapping.
-// Every integer and floating-point kind is a JSON number.
+// Without a custom codec, integers and floating-point values are JSON numbers.
 //
 // # Times and durations
 //
@@ -36,6 +41,33 @@
 // reads time.Time only in the files, definitions, and fields of the release
 // in the previous Git tag; new ones use [apidto.Time]. Outside a Git work tree,
 // as for the release comparison, that rule does not apply.
+//
+// # Optional protobuf schemas
+//
+// [Config.ProtobufRoots] selects DTO graphs independently of the JSON routes. Every
+// visible JSON field must have a protobuf number, including nested messages.
+// Fields with [Config.SpecialTypes] overrides cannot participate in a protobuf graph.
+// Use fixed-width 32-bit or 64-bit integer fields. Tag [apidto.Time] and
+// [apidto.Duration] with the message option to import google.protobuf.Timestamp
+// and google.protobuf.Duration. REST JSON uses numeric seconds independently
+// of ProtoJSON.
+// A non-pointer scalar or time field defaults to zero when absent. A pointer
+// distinguishes absence from an explicit zero. Nil and empty slices are equivalent.
+// Repeated elements cannot be null. Use [Config.ProtobufReserved] on the declaring
+// message to retain retired numbers in every subsequent release.
+//
+// [Route.ProtobufResponse] enables client decoding for a subset of these
+// graphs. Use string (optionally omitted when empty), float64, int64 (without zigzag), uint64,
+// text-encoded scalar values, pointers and slices,
+// non-optional scalar [apidto.Time] and [apidto.Duration] fields, and repeated
+// nested structs without cycles. Existing SDK
+// number limits still apply. Kotlin and Swift reject unsigned counters
+// exceeding their signed integer range. TypeScript numbers lose precision
+// outside the safe integer range of ±(2^53-1). Request bodies and errors remain JSON.
+//
+// Use the protobuf text option for text-encoded scalars. An absent value
+// decodes to the text of Go zero. Empty protobuf strings must also decode
+// to Go zero. A pointer preserves explicit presence, including zero.
 //
 // # SDK presence and null
 //
@@ -110,6 +142,13 @@ type ClientErrorModel struct {
 type Config[C ~string] struct {
 	Routes       []Route
 	ClientScopes []ClientScope
+	// ProtobufRoots selects named SDK structs for a standalone proto3
+	// schema. Each JSON field in the graph needs a maruel/protobuf tag.
+	// This does not enable HTTP transport or change the JSON clients.
+	ProtobufRoots []reflect.Type
+	// ProtobufReserved lists retired field numbers by message type.
+	// Keep reservations across releases, including for nested DTOs.
+	ProtobufReserved map[reflect.Type][]int
 	// SDKPackagePaths lists the packages whose named types the SDKs declare.
 	// With routes and the default ErrorModel, it includes the package of C,
 	// whose type the error code has.
@@ -197,6 +236,9 @@ func (c *Config[C]) Validate() error {
 	}
 	for i := range c.Routes {
 		route := &c.Routes[i]
+		if route.ProtobufResponse && !slices.Contains(c.ProtobufRoots, route.Resp) {
+			return fmt.Errorf("routes[%d] (%q): protobuf response must be in ProtobufRoots", i, route.Name)
+		}
 		if err := route.Validate(); err != nil {
 			return fmt.Errorf("routes[%d] (%q): %w", i, route.Name, err)
 		}
@@ -282,6 +324,9 @@ type Route struct {
 	// documents 406 for an unacceptable response media type and, for routes
 	// with a request body, 415 for an unsupported request media type.
 	SkipContentNegotiation bool
+	// ProtobufResponse offers binary success responses on a negotiated GET.
+	// Resp must appear in [Config.ProtobufRoots]. JSON remains the default.
+	ProtobufResponse bool
 }
 
 // Validate checks the route's metadata independently of any selected output.
@@ -299,6 +344,9 @@ func (r *Route) Validate() error {
 		}
 	default:
 		return fmt.Errorf("unsupported HTTP method %q", r.Method)
+	}
+	if r.ProtobufResponse && (r.Method != http.MethodGet || r.IsSSE || r.IsArray || r.Req != nil || r.SkipContentNegotiation) {
+		return errors.New("protobuf responses require a negotiated unary GET without a request body")
 	}
 	if r.IsSSE && r.Method != "" && r.Method != http.MethodGet {
 		return errors.New("SSE method must be GET")

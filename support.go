@@ -33,9 +33,28 @@ var swiftReservedWords = map[string]struct{}{
 	"type": {},
 }
 
-// kotlinStringLiteral escapes interpolation in Kotlin string data.
-func kotlinStringLiteral(value string) string {
-	return strings.ReplaceAll(strconv.Quote(value), "$", `\$`)
+// nativeStringLiteral quotes data for Kotlin and Swift source. They use
+// different Unicode escapes, and Kotlin interpolates dollar signs.
+func nativeStringLiteral(s string, lang Language) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\' || lang == Kotlin && r == '$':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
+			if lang == Kotlin {
+				fmt.Fprintf(&b, "\\u%04x", r)
+			} else {
+				fmt.Fprintf(&b, "\\u{%x}", r)
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // apidtoErrorSource documents the apidto error format types.

@@ -75,7 +75,7 @@ import Foundation
         let initialIDs: [String?] = ["seed", "", nil]
         var order: [String] = []
         for seed in initialIDs {
-            var isolated: AsyncThrowingStream<testSDKEvent, Error>.Iterator? = client.eventsReconnecting(cursor: "cursor-isolation", lastEventID: seed, onEventID: { order.append("id:\($0)") }).makeAsyncIterator()
+            var isolated: AsyncThrowingStream<testSDKEvent, Swift.Error>.Iterator? = client.eventsReconnecting(cursor: "cursor-isolation", lastEventID: seed, onEventID: { order.append("id:\($0)") }).makeAsyncIterator()
             let event = try await isolated?.next()
             precondition(event?.kind == "isolation")
             order.append("message")
@@ -144,7 +144,7 @@ import Foundation
     }
 
     private static func consumeOne(_ client: ApiClient) async throws {
-        var iterator: AsyncThrowingStream<testSDKEvent, Error>.Iterator? = client.events(cursor: "framing").makeAsyncIterator()
+        var iterator: AsyncThrowingStream<testSDKEvent, Swift.Error>.Iterator? = client.events(cursor: "framing").makeAsyncIterator()
         _ = try await iterator?.next()
         iterator = nil
     }

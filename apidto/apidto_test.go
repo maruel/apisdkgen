@@ -1,8 +1,9 @@
-// Tests for the millisecond JSON, text and TOML codecs and the time package conversions.
+// Tests for the millisecond JSON, text, TOML and protobuf codecs and the time package conversions.
 
 package apidto
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"math"
@@ -12,10 +13,114 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestTime(t *testing.T) {
 	t.Parallel()
+	t.Run("ProtoMessageType", func(t *testing.T) {
+		t.Parallel()
+		var at Time
+		name, path := at.ProtoMessageType()
+		if name != "google.protobuf.Timestamp" || path != "google/protobuf/timestamp.proto" {
+			t.Errorf("ProtoMessageType() = (%q, %q), want Timestamp and its import path", name, path)
+		}
+	})
+	t.Run("AppendProto", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			for _, ms := range []int64{-62_135_596_800_000, -1001, -1, 0, 1234, 253_402_300_799_999} {
+				msg := timestamppb.New(time.UnixMilli(ms))
+				want := append([]byte{0xff}, mustProto(t, msg)...)
+				got, err := UnixMilli(ms).AppendProto([]byte{0xff})
+				if err != nil || !bytes.Equal(got, want) {
+					t.Errorf("AppendProto(%d) = %x, %v, want %x", ms, got, err, want)
+				}
+			}
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, ms := range []int64{-62_135_596_800_001, 253_402_300_800_000} {
+				dst := []byte{0xff}
+				got, err := UnixMilli(ms).AppendProto(dst)
+				if err == nil || !bytes.Equal(got, []byte{0xff}) {
+					t.Errorf("AppendProto(%d) = %x, %v, want unchanged prefix and an error", ms, got, err)
+				}
+			}
+		})
+	})
+	t.Run("UnmarshalProto", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				sec   int64
+				nanos int32
+				want  int64
+			}{
+				{-62_135_596_800, 0, -62_135_596_800_000},
+				{-1, 998_500_000, -2},
+				{-1, 999_500_000, -1},
+				{-1, 999_500_001, 0},
+				{0, 0, 0},
+				{0, 500_000, 1},
+				{1, 999_500_000, 2000},
+				{253_402_300_799, 999_499_999, 253_402_300_799_999},
+			} {
+				b := mustProto(t, &timestamppb.Timestamp{Seconds: tc.sec, Nanos: tc.nanos})
+				got := UnixMilli(7)
+				if err := got.UnmarshalProto(b); err != nil || got.UnixMilli() != tc.want {
+					t.Errorf("UnmarshalProto(%d, %d) = %d, %v, want %d", tc.sec, tc.nanos, got.UnixMilli(), err, tc.want)
+				}
+			}
+
+			// A later scalar overrides the earlier occurrence, and unknown fields are skipped.
+			b := []byte{8, 1, 26, 2, 3, 4, 8, 2}
+			var got Time
+			if err := got.UnmarshalProto(b); err != nil || got.UnixMilli() != 2000 {
+				t.Errorf("UnmarshalProto(%x) = %d, %v, want 2000", b, got.UnixMilli(), err)
+			}
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				sec   int64
+				nanos int32
+				want  string
+			}{
+				{-62_135_596_801, 0, "timestamp seconds"},
+				{253_402_300_800, 0, "timestamp seconds"},
+				{0, -1, "timestamp nanos"},
+				{0, 1_000_000_000, "timestamp nanos"},
+				{253_402_300_799, 999_500_000, "rounded protobuf timestamp"},
+			} {
+				b := mustProto(t, &timestamppb.Timestamp{Seconds: tc.sec, Nanos: tc.nanos})
+				got := UnixMilli(7)
+				err := got.UnmarshalProto(b)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || got.UnixMilli() != 7 {
+					t.Errorf("UnmarshalProto(%d, %d) = %d, %v, want unchanged and an error with %q", tc.sec, tc.nanos, got.UnixMilli(), err, tc.want)
+				}
+			}
+			for _, tc := range []struct {
+				b    []byte
+				want string
+			}{
+				{[]byte{10, 0}, "expected varint"},
+				{[]byte{8, 1, 16, 128}, "unexpected EOF"},
+				{[]byte{26, 2, 3}, "unexpected EOF"},
+				{[]byte{0, 0}, "invalid field number"},
+			} {
+				got := UnixMilli(7)
+				err := got.UnmarshalProto(tc.b)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || got.UnixMilli() != 7 {
+					t.Errorf("UnmarshalProto(%x) = %d, %v, want unchanged and an error with %q", tc.b, got.UnixMilli(), err, tc.want)
+				}
+			}
+		})
+	})
 	t.Run("MarshalJSONTo", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -200,6 +305,97 @@ func TestNow(t *testing.T) {
 
 func TestDuration(t *testing.T) {
 	t.Parallel()
+	t.Run("ProtoMessageType", func(t *testing.T) {
+		t.Parallel()
+		var d Duration
+		name, path := d.ProtoMessageType()
+		if name != "google.protobuf.Duration" || path != "google/protobuf/duration.proto" {
+			t.Errorf("ProtoMessageType() = (%q, %q), want Duration and its import path", name, path)
+		}
+	})
+	t.Run("AppendProto", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				ms    int64
+				sec   int64
+				nanos int32
+			}{
+				{-315_576_000_000_999, -315_576_000_000, -999_000_000},
+				{-1, 0, -1_000_000},
+				{0, 0, 0},
+				{1234, 1, 234_000_000},
+				{315_576_000_000_999, 315_576_000_000, 999_000_000},
+			} {
+				msg := &durationpb.Duration{Seconds: tc.sec, Nanos: tc.nanos}
+				want := append([]byte{0xff}, mustProto(t, msg)...)
+				got, err := Milliseconds(tc.ms).AppendProto([]byte{0xff})
+				if err != nil || !bytes.Equal(got, want) {
+					t.Errorf("AppendProto(%d) = %x, %v, want %x", tc.ms, got, err, want)
+				}
+			}
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, ms := range []int64{-315_576_000_001_000, 315_576_000_001_000} {
+				dst := []byte{0xff}
+				got, err := Milliseconds(ms).AppendProto(dst)
+				if err == nil || !bytes.Equal(got, []byte{0xff}) {
+					t.Errorf("AppendProto(%d) = %x, %v, want unchanged prefix and an error", ms, got, err)
+				}
+			}
+		})
+	})
+	t.Run("UnmarshalProto", func(t *testing.T) {
+		t.Parallel()
+		t.Run("valid", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				sec   int64
+				nanos int32
+				want  int64
+			}{
+				{-315_576_000_000, -999_499_999, -315_576_000_000_999},
+				{-1, -999_500_000, -2000},
+				{0, -500_000, -1},
+				{0, -499_999, 0},
+				{0, 0, 0},
+				{0, 500_000, 1},
+				{315_576_000_000, 999_499_999, 315_576_000_000_999},
+			} {
+				b := mustProto(t, &durationpb.Duration{Seconds: tc.sec, Nanos: tc.nanos})
+				got := Milliseconds(7)
+				if err := got.UnmarshalProto(b); err != nil || got.Milliseconds() != tc.want {
+					t.Errorf("UnmarshalProto(%d, %d) = %d, %v, want %d", tc.sec, tc.nanos, got.Milliseconds(), err, tc.want)
+				}
+			}
+		})
+		t.Run("error", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				sec   int64
+				nanos int32
+				want  string
+			}{
+				{-315_576_000_001, 0, "duration seconds"},
+				{315_576_000_001, 0, "duration seconds"},
+				{0, -1_000_000_000, "duration nanos"},
+				{0, 1_000_000_000, "duration nanos"},
+				{1, -1, "different signs"},
+				{-1, 1, "different signs"},
+				{-315_576_000_000, -999_500_000, "rounded protobuf duration"},
+				{315_576_000_000, 999_500_000, "rounded protobuf duration"},
+			} {
+				b := mustProto(t, &durationpb.Duration{Seconds: tc.sec, Nanos: tc.nanos})
+				got := Milliseconds(7)
+				err := got.UnmarshalProto(b)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || got.Milliseconds() != 7 {
+					t.Errorf("UnmarshalProto(%d, %d) = %d, %v, want unchanged and an error with %q", tc.sec, tc.nanos, got.Milliseconds(), err, tc.want)
+				}
+			}
+		})
+	})
 	t.Run("MarshalJSONTo", func(t *testing.T) {
 		t.Parallel()
 		if got := mustJSON(t, Milliseconds(-1500)); got != "-1.5" {
@@ -342,4 +538,12 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func mustProto(t *testing.T, msg proto.Message) []byte {
+	b, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

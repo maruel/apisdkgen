@@ -2,7 +2,7 @@
 import CoreFoundation
 import Foundation
 
-private struct SSETransportFailure: Error { let underlying: Error }
+private struct SSETransportFailure: Swift.Error { let underlying: Swift.Error }
 
 // Cancellation can race with URLSession returning its data task.
 private final class SSETaskOwner {
@@ -182,18 +182,18 @@ private struct SSEBackoff {
 private final class SSEReconnectReader<T> {
     private enum State {
         case connecting
-        case reading(AsyncThrowingStream<T, Error>.Iterator)
+        case reading(AsyncThrowingStream<T, Swift.Error>.Iterator)
         case finished
     }
-    private let connect: () -> AsyncThrowingStream<T, Error>
+    private let connect: () -> AsyncThrowingStream<T, Swift.Error>
     private var state = State.connecting
     private var backoff = SSEBackoff()
-    init(_ connect: @escaping () -> AsyncThrowingStream<T, Error>) { self.connect = connect }
+    init(_ connect: @escaping () -> AsyncThrowingStream<T, Swift.Error>) { self.connect = connect }
     func next() async throws -> T? {
         do {
             while true {
                 try _Concurrency.Task.checkCancellation()
-                var iterator: AsyncThrowingStream<T, Error>.Iterator
+                var iterator: AsyncThrowingStream<T, Swift.Error>.Iterator
                 switch state {
                 case .connecting:
                     iterator = connect().makeAsyncIterator()
@@ -239,7 +239,7 @@ private final class SSECursor {
     }
 }
 
-public struct ApiError: Error {
+public struct ApiError: Swift.Error {
     public let statusCode: Int
     public let code: testGeneratedErrorCode
     public let message: String
@@ -325,7 +325,7 @@ public final class ApiClient {
     private func namedSSEStream<T>(
         path: String, lastEventID: String?, onEventID: ((String) -> Void)?,
         decode: @escaping (String, Data) throws -> T?
-    ) -> AsyncThrowingStream<T, Error> {
+    ) -> AsyncThrowingStream<T, Swift.Error> {
         // Decode and callback failures terminate iteration; unknown event types are ignored.
         let reader = SSEFrameReader(open: {
             var req = URLRequest(url: URL(string: self.baseURL + path)!)
@@ -351,7 +351,7 @@ public final class ApiClient {
 
     // A decode failure terminates iteration.
     // Framing and pull-based delivery are shared with named streams.
-    private func sseStream<T: Decodable>(path: String) -> AsyncThrowingStream<T, Error> {
+    private func sseStream<T: Decodable>(path: String) -> AsyncThrowingStream<T, Swift.Error> {
         let reader = SSEFrameReader<T>(open: {
             var req = URLRequest(url: URL(string: self.baseURL + path)!)
             req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -380,7 +380,7 @@ public final class ApiClient {
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
 
-    private func reconnectingStream<T>(_ connect: @escaping () -> AsyncThrowingStream<T, Error>) -> AsyncThrowingStream<T, Error> {
+    private func reconnectingStream<T>(_ connect: @escaping () -> AsyncThrowingStream<T, Swift.Error>) -> AsyncThrowingStream<T, Swift.Error> {
         let reader = SSEReconnectReader(connect)
         return AsyncThrowingStream(unfolding: { try await reader.next() })
     }
@@ -426,7 +426,7 @@ public final class ApiClient {
     }
 
     // SSE endpoints
-    public func watch(ws: String, onBase: ((testOpenAPIBase) -> Void)? = nil, onPing: (() -> Void)? = nil, lastEventID: String? = nil, onEventID: ((String) -> Void)? = nil) -> AsyncThrowingStream<testOpenAPIItem, Error> {
+    public func watch(ws: String, onBase: ((testOpenAPIBase) -> Void)? = nil, onPing: (() -> Void)? = nil, lastEventID: String? = nil, onEventID: ((String) -> Void)? = nil) -> AsyncThrowingStream<testOpenAPIItem, Swift.Error> {
         namedSSEStream(path: "/workspaces/\(ws)/events", lastEventID: lastEventID, onEventID: onEventID) { type, data in
             switch type {
             case "message": return try self.decoder.decode(testOpenAPIItem.self, from: data)
@@ -438,7 +438,7 @@ public final class ApiClient {
     }
 
     // Reconnecting SSE wrappers with exponential backoff
-    public func watchReconnecting(ws: String, onBase: ((testOpenAPIBase) -> Void)? = nil, onPing: (() -> Void)? = nil, lastEventID: String? = nil, onEventID: ((String) -> Void)? = nil) -> AsyncThrowingStream<testOpenAPIItem, Error> {
+    public func watchReconnecting(ws: String, onBase: ((testOpenAPIBase) -> Void)? = nil, onPing: (() -> Void)? = nil, lastEventID: String? = nil, onEventID: ((String) -> Void)? = nil) -> AsyncThrowingStream<testOpenAPIItem, Swift.Error> {
         // Each returned stream owns its cursor; create another stream for independent consumption.
         let resumeID = SSECursor(lastEventID)
         return reconnectingStream { self.watch(ws: ws, onBase: onBase, onPing: onPing, lastEventID: resumeID.get(), onEventID: { resumeID.set($0); onEventID?($0) }) }
