@@ -28,7 +28,11 @@ fun main(args: Array<String>) = runBlocking {
             try {
                 client.readStats(mode)
                 error("accepted $mode")
-            } catch (_: java.io.IOException) {}
+            } catch (e: java.io.IOException) {
+                if (mode.startsWith("header-")) {
+                    check(e.message == "Invalid Protobuf-Message header, expected readsdk.v1.testReadings") { "$mode: $e" }
+                }
+            }
         }
         val empty = client.readStats("empty")
         check(empty.items.isEmpty() && empty.warning == null)

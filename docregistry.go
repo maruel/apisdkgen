@@ -25,6 +25,7 @@ import (
 
 // docRegistry holds parsed documentation extracted from Go source files.
 type docRegistry[C ~string] struct {
+	protobufPackage   string
 	protobufResponses []protobufMessage
 	cfg               *apispec.Config[C]
 	typeDoc           map[string]string            // Go type name → doc comment text
@@ -399,7 +400,7 @@ class ApiClient(
 
     private suspend inline fun <reified T> request(method: String, path: String, body: String? = null, headers: Map<String, String> = emptyMap(), `)
 	if hasProtobuf {
-		b.WriteString("noinline decodeProtobuf: ((ByteArray) -> T)? = null, ")
+		b.WriteString("protobufResponse: Pair<String, (ByteArray) -> T>? = null, ")
 	}
 	b.WriteString(`crossinline decode: (String) -> T = { json.decodeFromString<T>(it) }): T {
         val url = "$baseURL$path"
@@ -411,7 +412,7 @@ class ApiClient(
             .method(method, requestBody)
             .header("Accept", `)
 	if hasProtobuf {
-		b.WriteString(`if (preferProtobuf && decodeProtobuf != null) "application/protobuf, application/json;q=0.9" else `)
+		b.WriteString(`if (preferProtobuf && protobufResponse != null) "application/protobuf, application/json;q=0.9" else `)
 	}
 	b.WriteString(`"application/json")
             .apply {
@@ -458,7 +459,11 @@ class ApiClient(
 `)
 	if hasProtobuf {
 		b.WriteString(`                            val mediaType = resp.header("Content-Type")?.substringBefore(';')?.trim()
-                            if (decodeProtobuf != null && mediaType.equals("application/protobuf", ignoreCase = true)) {
+                            if (protobufResponse != null && mediaType.equals("application/protobuf", ignoreCase = true)) {
+                                val (message, decodeProtobuf) = protobufResponse
+                                if (resp.headers.values("Protobuf-Message").singleOrNull() != message) {
+                                    throw java.io.IOException("Invalid Protobuf-Message header, expected $message")
+                                }
                                 decodeProtobuf(resp.body?.bytes() ?: ByteArray(0))
                             } else {
                                 decode(resp.body?.string() ?: "")
@@ -1116,14 +1121,14 @@ public final class ApiClient {
 
     private func request<T: Decodable>(_ method: String, path: String, body: Data? = nil, headers: [String: String] = [:]`)
 	if protobuf {
-		b.WriteString(", protobufDecoder: ((Data) throws -> T)? = nil")
+		b.WriteString(", protobufResponse: (message: String, decode: (Data) throws -> T)? = nil")
 	}
 	b.WriteString(`) async throws -> T {
         var req = URLRequest(url: URL(string: baseURL + path)!)
         req.httpMethod = method
 `)
 	if protobuf {
-		b.WriteString(`        let accept = preferProtobuf && protobufDecoder != nil ? "application/protobuf, application/json;q=0.9" : "application/json"
+		b.WriteString(`        let accept = preferProtobuf && protobufResponse != nil ? "application/protobuf, application/json;q=0.9" : "application/json"
         req.setValue(accept, forHTTPHeaderField: "Accept")
 `)
 	} else {
@@ -1163,9 +1168,12 @@ public final class ApiClient {
         }
 `)
 	if protobuf {
-		b.WriteString(`        if let protobufDecoder,
+		b.WriteString(`        if let protobufResponse,
            httpResponse.value(forHTTPHeaderField: "Content-Type")?.prefix(while: { $0 != ";" }).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "application/protobuf" {
-            return try protobufDecoder(data)
+            guard httpResponse.value(forHTTPHeaderField: "Protobuf-Message") == protobufResponse.message else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Protobuf-Message header, expected \(protobufResponse.message)"))
+            }
+            return try protobufResponse.decode(data)
         }
 `)
 	}
@@ -2166,12 +2174,12 @@ function randomID(): string {
 		b.WriteString("function makeRequester(fetchFn: FetchFn")
 		if hasProtobuf {
 			b.WriteString(", preferProtobuf: boolean")
-			accept = "preferProtobuf && decodeProtobuf ? \"application/protobuf, application/json;q=0.9\" : " + accept
+			accept = "preferProtobuf && protobufResponse ? \"application/protobuf, application/json;q=0.9\" : " + accept
 		}
 		b.WriteString(`) {
   return async function request<T>(method: string, path: string, body: unknown, headers: Record<string, string> | undefined, callerSignal: AbortSignal | undefined, validate: (v: unknown) => T`)
 		if hasProtobuf {
-			b.WriteString(", decodeProtobuf?: (data: globalThis.Uint8Array) => T")
+			b.WriteString(", protobufResponse?: { message: string; decode: (data: globalThis.Uint8Array) => T }")
 		}
 		b.WriteString(`): Promise<T> {
     const deadline = AbortSignal.timeout(60_000);
@@ -2218,9 +2226,14 @@ function randomID(): string {
     }
 `)
 		if hasProtobuf {
-			b.WriteString(`    if (decodeProtobuf && res.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/protobuf") {
+			b.WriteString(`    if (protobufResponse && res.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/protobuf") {
+      const { message, decode } = protobufResponse;
+      if (res.headers.get("Protobuf-Message") !== message) {
+        void res.body?.cancel().catch(() => {});
+        throw new globalThis.Error("Invalid Protobuf-Message header, expected " + message);
+      }
       const reader = res.body?.getReader();
-      if (!reader) return decodeProtobuf(new globalThis.Uint8Array());
+      if (!reader) return decode(new globalThis.Uint8Array());
       let data = new globalThis.Uint8Array();
       let size = 0;
       try {
@@ -2240,7 +2253,7 @@ function randomID(): string {
       } finally {
         reader.releaseLock();
       }
-      return decodeProtobuf(data.subarray(0, size));
+      return decode(data.subarray(0, size));
     }
 `)
 		}

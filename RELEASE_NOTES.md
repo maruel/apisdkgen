@@ -6,7 +6,10 @@
   At route registration, call `Route.ProtobufMessage` with the result of
   `apispec.ProtobufPackage` for the same SDK name and version. After successful
   binary encoding, pass that name to `apidto.SetProtobufHeaders` to send
-  the matching `Protobuf-Message` header. JSON and errors omit it.
+  the matching `Protobuf-Message` header. Regenerate the TypeScript, Kotlin and
+  Swift SDKs to validate the header before decoding. A protobuf success must
+  include exactly one matching header. Browsers need `Protobuf-Message` exposed
+  through CORS for cross-origin requests. JSON and errors omit it.
 - SDKs infer strings for scalars with `encoding.TextMarshaler` and a pointer
   implementing `encoding.TextUnmarshaler`. Remove their SDK `SpecialTypes`
   entries when JSON and text encode the same string for every value.

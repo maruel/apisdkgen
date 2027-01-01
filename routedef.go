@@ -258,8 +258,8 @@ func (w *routeQueryWriter[C]) writeTSJSONMethod() {
 	if w.r.IsArray {
 		validate = fmt.Sprintf("(v) => validateArray(v, %q, %s)", respType, validate)
 	}
-	if w.r.ProtobufResponse {
-		validate += ", protobufResponses.decode" + typeName(w.r.Resp)
+	if msg := w.r.ProtobufMessage(w.d.protobufPackage); msg != "" {
+		validate += fmt.Sprintf(", { message: %q, decode: protobufResponses.decode%s }", msg, typeName(w.r.Resp))
 	}
 
 	tsPath := w.tsPath()
@@ -401,8 +401,8 @@ func (w *routeQueryWriter[C]) writeKotlinJSONFunc() {
 		}
 		headersArg += ", decode = { json.decodeFromString(" + serializer + ", it) }"
 	}
-	if w.r.ProtobufResponse {
-		headersArg += ", decodeProtobuf = { decode" + typeName(w.r.Resp) + "Protobuf(ProtobufResponseReader(it)) }"
+	if msg := w.r.ProtobufMessage(w.d.protobufPackage); msg != "" {
+		headersArg += fmt.Sprintf(", protobufResponse = %s to { bytes: ByteArray -> decode%sProtobuf(ProtobufResponseReader(bytes)) }", nativeStringLiteral(msg, Kotlin), typeName(w.r.Resp))
 	}
 	reqExpr := "json.encodeToString(req)"
 	if hasReq {
@@ -492,8 +492,8 @@ func (w *routeQueryWriter[C]) writeSwiftJSONFunc() {
 	if w.r.HeadersArg {
 		headersArg = ", headers: headers"
 	}
-	if w.r.ProtobufResponse {
-		headersArg += ", protobufDecoder: " + respType + ".decodeProtobuf"
+	if msg := w.r.ProtobufMessage(w.d.protobufPackage); msg != "" {
+		headersArg += fmt.Sprintf(", protobufResponse: (%s, %s.decodeProtobuf)", nativeStringLiteral(msg, Swift), respType)
 	}
 	if hasReq {
 		fmt.Fprintf(w.b, "        try await request(%s, path: %s, body: try encoder.encode(req)%s)\n", nativeStringLiteral(w.r.Method, Swift), swiftPath, headersArg)

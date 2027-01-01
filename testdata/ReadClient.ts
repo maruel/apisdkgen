@@ -5,6 +5,10 @@ declare const process: { argv: string[] };
 async function main() {
   const send: FetchFn = (url, init) => fetch(process.argv[2] + url, init);
   const client = createApiClient(send, { preferProtobuf: true });
+  const headers = {
+    "Content-Type": "application/protobuf",
+    "Protobuf-Message": "readsdk.v1.testReadings",
+  };
   // A custom fetch may reuse its backing buffer or deliver empty chunks.
   const chunked = createApiClient(async () => {
     const byte = new Uint8Array(1);
@@ -16,7 +20,7 @@ async function main() {
         else { byte[0] = next; controller.enqueue(byte); }
       },
     }, { highWaterMark: 0 });
-    return new Response(stream, { headers: { "Content-Type": "application/protobuf" } });
+    return new Response(stream, { headers });
   }, { preferProtobuf: true });
   const chunks = [18, null, 1, 65];
   if ((await chunked.readStats("binary")).warning !== "A") throw new Error("chunked response failed");
@@ -42,12 +46,15 @@ async function main() {
     throw new Error("official protobuf values differ from REST JSON");
   }
   for (const mode of process.argv.slice(3)) {
+    const expected = mode.startsWith("header-")
+      ? "Invalid Protobuf-Message header, expected readsdk.v1.testReadings"
+      : "Malformed protobuf response";
     await client.readStats(mode).then(() => { throw new Error("accepted " + mode); }, (e) => {
-      if (e.message !== "Malformed protobuf response") throw e;
+      if (e.message !== expected) throw e;
     });
   }
   const decode = (bytes: number[]) => createApiClient(async () =>
-    new Response(new Uint8Array(bytes), { headers: { "Content-Type": "application/protobuf" } }),
+    new Response(new Uint8Array(bytes), { headers }),
     { preferProtobuf: true }).readStats("binary");
   for (const id of ["a", "cpu0", "cpu10", "abcd雪", "abc雪", "abcdefghijklmnop", "abcdefghijklmnopq", "\uFEFFtext"]) {
     const text = new TextEncoder().encode(id);

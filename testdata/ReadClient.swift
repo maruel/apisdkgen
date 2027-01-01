@@ -35,7 +35,11 @@ import Foundation
             do {
                 _ = try await client.readStats(mode: mode)
                 fatalError("accepted \(mode)")
-            } catch is DecodingError {}
+            } catch DecodingError.dataCorrupted(let context) {
+                if mode.hasPrefix("header-") {
+                    precondition(context.debugDescription == "Invalid Protobuf-Message header, expected readsdk.v1.testReadings", mode)
+                }
+            }
         }
         let empty = try await client.readStats(mode: "empty")
         precondition(empty.items.isEmpty && empty.warning == nil)

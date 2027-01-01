@@ -892,6 +892,7 @@ func (v *versionSource[C]) render(output *outputPaths, sink *preparedOutput) err
 		if err != nil {
 			return fmt.Errorf("protobuf schema: %w", err)
 		}
+		docs.protobufPackage = output.ProtobufPackage
 		docs.protobufResponses = responses
 		if err := sink.write(output.ProtobufFile, src); err != nil {
 			return err

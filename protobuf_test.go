@@ -418,8 +418,9 @@ func testProtobufClients(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
+	const message = "readsdk.v1.testReadings"
 	content := doc.Paths["/stats/{mode}"].Get.Responses["200"].Content
-	if pb := content["application/protobuf"]; pb == nil || pb.ProtobufMessage != "readsdk.v1.testReadings" {
+	if pb := content["application/protobuf"]; pb == nil || pb.ProtobufMessage != message {
 		t.Fatalf("unexpected protobuf media type: %+v", pb)
 	}
 	if content["application/json"].ProtobufMessage != "" || doc.Paths["/ordinary"].Get.Responses["200"].Content["application/protobuf"] != nil {
@@ -434,6 +435,12 @@ func testProtobufClients(t *testing.T) {
 	// An unknown field from a newer server must not invalidate the snapshot.
 	wire = append(wire, 0x98, 0x06, 0x01)
 	official, rounded, invalid := testProtobufTimeFixtures(t)
+	headerCases := map[string][]string{
+		"/stats/header-duplicate": {message, message},
+		"/stats/header-joined":    {message + ", " + message},
+		"/stats/header-missing":   nil,
+		"/stats/header-wrong":     {"readsdk.v1.testReading"},
+	}
 	for _, lang := range []Language{TypeScript, Kotlin, Swift} {
 		t.Run(string(lang), func(t *testing.T) {
 			t.Parallel()
@@ -458,7 +465,7 @@ func testProtobufClients(t *testing.T) {
 						t.Error(err)
 					}
 				case "/stats/official":
-					apidto.SetProtobufHeaders(w.Header(), content["application/protobuf"].ProtobufMessage)
+					apidto.SetProtobufHeaders(w.Header(), message)
 					_, _ = w.Write(official)
 				case "/stats/default", "/stats/legacy", "/ordinary":
 					w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -473,6 +480,7 @@ func testProtobufClients(t *testing.T) {
 						t.Error(err)
 					}
 				case "/stats/binary", "/stats/empty", "/stats/large", "/stats/truncated":
+					apidto.SetProtobufHeaders(w.Header(), message)
 					w.Header().Set("Content-Type", "Application/Protobuf; version=1")
 					switch path {
 					case "/stats/binary":
@@ -486,8 +494,19 @@ func testProtobufClients(t *testing.T) {
 						_, _ = w.Write([]byte{10, 5, 1})
 					}
 				default:
-					if bad, ok := invalid[path]; ok {
+					if values, ok := headerCases[path]; ok {
 						w.Header().Set("Content-Type", "application/protobuf")
+						for _, value := range values {
+							w.Header().Add("Protobuf-Message", value)
+						}
+						if path == "/stats/header-wrong" {
+							// Also malformed, so the observed error must come from the header check.
+							_, _ = w.Write([]byte{10, 5, 1})
+						}
+						return
+					}
+					if bad, ok := invalid[path]; ok {
+						apidto.SetProtobufHeaders(w.Header(), message)
 						_, _ = w.Write(bad)
 						return
 					}
@@ -500,7 +519,10 @@ func testProtobufClients(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			modes := make([]string, 0, len(invalid))
+			modes := make([]string, 0, len(invalid)+len(headerCases))
+			for path := range headerCases {
+				modes = append(modes, strings.TrimPrefix(path, "/stats/"))
+			}
 			for path := range invalid {
 				modes = append(modes, strings.TrimPrefix(path, "/stats/"))
 			}
@@ -527,7 +549,8 @@ func testProtobufClients(t *testing.T) {
 					t.Errorf("%s: got %d calls, want 1", path, calls[path])
 				}
 			}
-			for path := range invalid {
+			for _, mode := range modes {
+				path := "/stats/" + mode
 				if calls[path] != 1 {
 					t.Errorf("%s: got %d calls, want 1", path, calls[path])
 				}
