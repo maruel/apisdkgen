@@ -65,7 +65,7 @@ func parseSurface(data []byte) (*apiSurface, error) {
 		}
 		for method, op := range item.operations() {
 			key := method + " " + path + " " + op.OperationID
-			r, req, resp, err := doc.route(item.Parameters, op)
+			r, req, resp, err := doc.route(item.Parameters, op, &s.protobuf)
 			if err != nil {
 				return nil, fmt.Errorf("operation %s: %w", key, err)
 			}
@@ -147,8 +147,12 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 			}
 		}
 		out = o.response.appendResponseChange(out, name+": response", &n.response, r)
-		if o.protobuf && !n.protobuf {
-			out = append(out, name+": protobuf response removed")
+		if o.protobufMessage != "" {
+			if n.protobufMessage == "" {
+				out = append(out, name+": protobuf response removed")
+			} else if o.protobufMessage != n.protobufMessage {
+				out = append(out, fmt.Sprintf("%s: protobuf message changed from %q to %q", name, o.protobufMessage, n.protobufMessage))
+			}
 		}
 		if o.sse != n.sse {
 			out = append(out, fmt.Sprintf("%s: SSE changed from %q to %q", name, strconv.FormatBool(o.sse), strconv.FormatBool(n.sse)))
@@ -199,12 +203,12 @@ func (s *apiSurface) breaks(cur *apiSurface) []string {
 
 // routeShape is one operation's request and success response.
 type routeShape struct {
-	request  schemaShape
-	params   map[string]*paramShape // Keyed by location and name.
-	protobuf bool                   // The route offers a protobuf success representation.
-	response schemaShape            // For SSE, the payload of the default message event.
-	sse      bool
-	events   map[string]schemaShape // Named SSE events and their payloads.
+	request         schemaShape
+	params          map[string]*paramShape // Keyed by location and name.
+	protobufMessage string                 // Fully qualified name, empty when the route does not offer protobuf.
+	response        schemaShape            // For SSE, the payload of the default message event.
+	sse             bool
+	events          map[string]schemaShape // Named SSE events and their payloads.
 }
 
 type paramShape struct {
@@ -897,7 +901,7 @@ type oasDocument struct {
 
 // route returns the shape of op and the schemas that its requests and responses
 // hold. Operation parameters override shared ones of the same name and location.
-func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (r *routeShape, req, resp []any, err error) {
+func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation, pb *protobufSurface) (r *routeShape, req, resp []any, err error) {
 	r = &routeShape{request: noSchema, params: map[string]*paramShape{}, response: noSchema}
 	for _, p := range slices.Concat(shared, op.Parameters) {
 		if p == nil {
@@ -933,6 +937,15 @@ func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (r *rout
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("response %s: %w", status, err)
 		}
+		if media, ok := res.Content["application/protobuf"]; ok {
+			if media == nil || media.ProtobufMessage == "" {
+				return nil, nil, nil, fmt.Errorf("response %s: application/protobuf requires x-protobuf-message", status)
+			}
+			name, ok := strings.CutPrefix(media.ProtobufMessage, pb.pkg+".")
+			if !ok || pb.messages[name] == nil {
+				return nil, nil, nil, fmt.Errorf("response %s: unknown protobuf message %q", status, media.ProtobufMessage)
+			}
+		}
 		resp = res.Content.appendSchemas(resp)
 		if success == nil && strings.HasPrefix(status, "2") {
 			success = res
@@ -949,8 +962,8 @@ func (doc *oasDocument) route(shared []*oasParameter, op *oasOperation) (r *rout
 		}
 	} else {
 		content := success.Content
-		if content["application/protobuf"] != nil {
-			r.protobuf = true
+		if media := content["application/protobuf"]; media != nil {
+			r.protobufMessage = media.ProtobufMessage
 			content = maps.Clone(content)
 			delete(content, "application/protobuf")
 		}
@@ -1069,8 +1082,9 @@ type oasResponse struct {
 }
 
 type oasMediaType struct {
-	Schema     any `json:"schema"`
-	ItemSchema any `json:"itemSchema"`
+	ProtobufMessage string `json:"x-protobuf-message"`
+	Schema          any    `json:"schema"`
+	ItemSchema      any    `json:"itemSchema"`
 }
 
 // oasContent is a Content Object, keyed by media type.

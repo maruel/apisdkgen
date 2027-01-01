@@ -21,6 +21,16 @@ const (
 	MediaTypeSSE = "text/event-stream"
 )
 
+// SetProtobufHeaders sets the headers for a successful binary protobuf
+// response. Call it after encoding succeeds and before writing the body.
+// The Protobuf-Message header carries the fully qualified message name
+// from the route's OpenAPI application/protobuf media type.
+func SetProtobufHeaders(h http.Header, message string) {
+	h.Set("Content-Type", MediaTypeProtobuf)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Protobuf-Message", message)
+}
+
 // Negotiate selects request and success response media types independently.
 // Call it after authorization, before decoding the request or starting the
 // operation. Each list contains concrete media types in server preference

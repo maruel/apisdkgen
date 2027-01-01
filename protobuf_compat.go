@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 type protobufSurface struct {
@@ -74,6 +75,9 @@ func (m *protobufMessageSurface) checkCompatibility(pkg, name string, cur *proto
 // The protobuf names in the extensions identify the contract independently of
 // the JSON schema names and properties.
 func parseProtobufSurface(pkg string, schemas map[string]any) (protobufSurface, error) {
+	if pkg != "" && !protoreflect.FullName(pkg).IsValid() {
+		return protobufSurface{}, fmt.Errorf("invalid x-protobuf-package %q", pkg)
+	}
 	s := protobufSurface{pkg: pkg, messages: make(map[string]*protobufMessageSurface)}
 	for _, name := range slices.Sorted(maps.Keys(schemas)) {
 		def, _ := schemas[name].(map[string]any)
@@ -82,7 +86,7 @@ func parseProtobufSurface(pkg string, schemas map[string]any) (protobufSurface, 
 			continue
 		}
 		msg, ok := raw.(string)
-		if !ok || msg == "" {
+		if !ok || !protoreflect.Name(msg).IsValid() {
 			return protobufSurface{}, fmt.Errorf("schema %s has an invalid x-protobuf-message", name)
 		}
 		if pkg == "" {

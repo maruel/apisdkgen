@@ -101,6 +101,10 @@ func TestParseSurface(t *testing.T) {
 		for _, tc := range []struct {
 			name, doc, want string
 		}{
+			{"missing message", string(protobufResponseDoc(t, obj{})), "operation GET /tasks list: response 200: application/protobuf requires x-protobuf-message"},
+			{"unqualified message", string(protobufResponseDoc(t, obj{"x-protobuf-message": "Resp"})), `operation GET /tasks list: response 200: unknown protobuf message "Resp"`},
+			{"wrong package", string(protobufResponseDoc(t, obj{"x-protobuf-message": "tasks.v2.Resp"})), `operation GET /tasks list: response 200: unknown protobuf message "tasks.v2.Resp"`},
+			{"undeclared message", string(protobufResponseDoc(t, obj{"x-protobuf-message": "tasks.v1.Missing"})), `operation GET /tasks list: response 200: unknown protobuf message "tasks.v1.Missing"`},
 			{"OpenAPI 3.1", `{"openapi": "3.1.0"}`, `unsupported OpenAPI version "3.1.0"; want 3.2.x`},
 			{"Swagger", `{"swagger": "2.0"}`, `unsupported OpenAPI version ""; want 3.2.x`},
 			{"unresolved response", `{"openapi": "3.2.0", "paths": {"/": {"get": {"operationId": "get", "responses": {"200": {"$ref": "#/components/responses/missing"}}}}}}`,
@@ -217,11 +221,11 @@ func TestAPISurface(t *testing.T) {
 		return document(obj{"/tasks": obj{"post": op}}, schemas)
 	}
 	base := operation("create", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))
-	binary := operation("create", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))
-	binary["responses"] = obj{
-		"200": obj{"description": "Success.", "content": obj{"application/json": obj{"schema": ref("Resp")}, "application/protobuf": obj{}}},
-		"500": obj{"$ref": "#/components/responses/error"},
+	binary := func(message string) *apiSurface {
+		return testSurface(t, protobufResponseDoc(t, obj{"x-protobuf-message": message}))
 	}
+	jsonOnly := testSurface(t, protobufResponseDoc(t, nil))
+	named := binary("tasks.v1.Resp")
 	events := func(payload any) *apiSurface {
 		return document(obj{"/events": obj{"get": stream(ref("Resp"), obj{"done": payload, "ping": nil})}}, obj{"Resp": object(id), "Done": object(id)})
 	}
@@ -277,7 +281,7 @@ func TestAPISurface(t *testing.T) {
 				name     string
 				old, cur *apiSurface
 			}{
-				{"protobuf added", routes(base), routes(binary)},
+				{"protobuf added", jsonOnly, named},
 				{"route and type added", routes(base), document(obj{
 					"/tasks": obj{"post": base, "get": operation("list", nil, obj{"type": []any{"array", "null"}, "items": ref("Resp")})},
 				}, obj{"Req": object(id), "Resp": object(id), "Other": object(id), "U": obj{"type": "array", "items": ref("Resp")}})},
@@ -365,7 +369,8 @@ func TestAPISurface(t *testing.T) {
 				old, cur *apiSurface
 				want     []string
 			}{
-				{"protobuf removed", routes(binary), routes(base), []string{"route POST /tasks create: protobuf response removed"}},
+				{"protobuf message changed", named, binary("tasks.v1.Other"), []string{`route GET /tasks list: protobuf message changed from "tasks.v1.Resp" to "tasks.v1.Other"`}},
+				{"protobuf removed", named, jsonOnly, []string{"route GET /tasks list: protobuf response removed"}},
 				{"operationId renamed", routes(base), routes(operation("make", ref("Req"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))), []string{"route POST /tasks create: removed"}},
 				{"request changed", routes(base), routes(operation("create", ref("Other"), ref("Resp"), query("limit", false, obj{"type": "integer", "format": "int64"}))), []string{
 					`route POST /tasks create: request changed from "Req" to "Other"`,
@@ -466,6 +471,27 @@ func TestAPISurface(t *testing.T) {
 			}
 		})
 	})
+}
+
+func protobufResponseDoc(t *testing.T, media obj) []byte {
+	content := obj{"application/json": obj{"schema": obj{"$ref": "#/components/schemas/Resp"}}}
+	if media != nil {
+		content["application/protobuf"] = media
+	}
+	op := obj{"operationId": "list", "responses": obj{"200": obj{"content": content}}}
+	data, err := json.Marshal(obj{
+		"openapi":            "3.2.0",
+		"x-protobuf-package": "tasks.v1",
+		"paths":              obj{"/tasks": obj{"get": op}},
+		"components": obj{"schemas": obj{
+			"Resp":  obj{"x-protobuf-message": "Resp"},
+			"Other": obj{"x-protobuf-message": "Other"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func testSurface(t *testing.T, data []byte) *apiSurface {

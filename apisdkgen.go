@@ -471,7 +471,7 @@ func (api *API) prepare() (*preparedOutput, error) {
 			MarkdownFile:    filepath.Join(api.outputDir, "API."+version.name+".md"),
 			OpenAPIFile:     api.openAPIFile(version.name),
 			ProtobufFile:    api.protobufFile(version.name),
-			ProtobufPackage: strings.ToLower(api.name) + "." + version.name,
+			ProtobufPackage: apispec.ProtobufPackage(api.name, version.name),
 		}
 		if slices.Contains(langs, TypeScript) {
 			paths.TypeScriptDir = filepath.Join(api.outputDir, "ts", version.name)

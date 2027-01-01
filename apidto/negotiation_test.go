@@ -12,6 +12,16 @@ import (
 	"testing"
 )
 
+func TestSetProtobufHeaders(t *testing.T) {
+	t.Parallel()
+	h := http.Header{"Vary": {"Accept"}}
+	SetProtobufHeaders(h, "stats.v2.Snapshot")
+	if h.Get("Content-Type") != "application/protobuf" || h.Get("X-Content-Type-Options") != "nosniff" ||
+		h.Get("Protobuf-Message") != "stats.v2.Snapshot" || h.Get("Vary") != "Accept" {
+		t.Fatalf("unexpected protobuf headers: %v", h)
+	}
+}
+
 func TestNegotiate(t *testing.T) {
 	t.Parallel()
 	const protobuf = "application/protobuf"

@@ -110,8 +110,9 @@ type openAPIResponse struct {
 // openAPIMediaType describes a complete JSON value with Schema or each item of
 // a sequential media type, such as text/event-stream, with ItemSchema.
 type openAPIMediaType struct {
-	Schema     *jsonSchema `json:"schema,omitzero"`
-	ItemSchema *jsonSchema `json:"itemSchema,omitzero"`
+	ProtobufMessage string      `json:"x-protobuf-message,omitempty"`
+	Schema          *jsonSchema `json:"schema,omitzero"`
+	ItemSchema      *jsonSchema `json:"itemSchema,omitzero"`
 }
 
 type openAPIComponents struct {
@@ -391,8 +392,10 @@ func (o *openAPIDocument[C]) operation(r *apispec.Route) (*openAPIOperation, err
 	} else {
 		op.Responses["200"] = &openAPIResponse{Description: "Success.", Content: map[string]*openAPIMediaType{"application/json": {Schema: resp}}}
 	}
-	if r.ProtobufResponse {
-		op.Responses["200"].Content[apidto.MediaTypeProtobuf] = &openAPIMediaType{}
+	if message := r.ProtobufMessage(o.protobufPackage); message != "" {
+		op.Responses["200"].Content[apidto.MediaTypeProtobuf] = &openAPIMediaType{
+			ProtobufMessage: message,
+		}
 	}
 	maps.Copy(op.Responses, o.errorRefs)
 	if !r.SkipContentNegotiation {

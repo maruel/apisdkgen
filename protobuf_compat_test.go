@@ -115,6 +115,8 @@ func TestParseProtobufSurface(t *testing.T) {
 		for _, tc := range []struct {
 			name, pkg, components, want string
 		}{
+			{"invalid package", "stats..v1", `{}`, "invalid x-protobuf-package"},
+			{"qualified component name", protobufTestPackage, `{"Item": {"x-protobuf-message": "stats.v1.Item"}}`, "invalid x-protobuf-message"},
 			{"missing package", "", `{"Item": {"x-protobuf-message": "Item"}}`, "requires x-protobuf-package"},
 			{"invalid message name", protobufTestPackage, `{"Item": {"x-protobuf-message": true}}`, "invalid x-protobuf-message"},
 			{"duplicate message name", protobufTestPackage, `{"Item": {"x-protobuf-message": "Item"}, "Other": {"x-protobuf-message": "Item"}}`, "duplicate protobuf message Item"},

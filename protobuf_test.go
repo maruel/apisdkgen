@@ -4,6 +4,7 @@ package apisdkgen
 
 import (
 	"encoding/json/v2"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -409,6 +410,21 @@ func testProtobufClients(t *testing.T) {
 	if err := api.Generate(); err != nil {
 		t.Fatal(err)
 	}
+	data, err := fs.ReadFile(os.DirFS(root), "API.v1.openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc openAPIObject
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	content := doc.Paths["/stats/{mode}"].Get.Responses["200"].Content
+	if pb := content["application/protobuf"]; pb == nil || pb.ProtobufMessage != "readsdk.v1.testReadings" {
+		t.Fatalf("unexpected protobuf media type: %+v", pb)
+	}
+	if content["application/json"].ProtobufMessage != "" || doc.Paths["/ordinary"].Get.Responses["200"].Content["application/protobuf"] != nil {
+		t.Fatal("unexpected protobuf metadata on a JSON representation")
+	}
 	const maxID protoID = 1<<64 - 1
 	value := testReadings{Items: []testReading{{Owner: maxID, Parent: new(protoID), Alternate: new(maxID), Related: []protoID{0, maxID}, At: apidto.UnixMilli(-1234), Count: 1<<52 + 3, Delta: -1 << 63, Rate: 23.5, ID: "\u96ea", Took: apidto.Milliseconds(1501)}, {}}, Warning: "retained"}
 	wire, err := protobuf.Append(nil, value)
@@ -442,7 +458,7 @@ func testProtobufClients(t *testing.T) {
 						t.Error(err)
 					}
 				case "/stats/official":
-					w.Header().Set("Content-Type", "application/protobuf")
+					apidto.SetProtobufHeaders(w.Header(), content["application/protobuf"].ProtobufMessage)
 					_, _ = w.Write(official)
 				case "/stats/default", "/stats/legacy", "/ordinary":
 					w.Header().Set("Content-Type", "application/json; charset=utf-8")

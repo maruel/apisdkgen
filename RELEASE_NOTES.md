@@ -1,5 +1,12 @@
 # Pending apisdkgen release notes
 
+- Regenerate OpenAPI to get the fully qualified message name in
+  `x-protobuf-message` on each `application/protobuf` success response.
+  Compatibility checks require this name to resolve to a declared message.
+  At route registration, call `Route.ProtobufMessage` with the result of
+  `apispec.ProtobufPackage` for the same SDK name and version. After successful
+  binary encoding, pass that name to `apidto.SetProtobufHeaders` to send
+  the matching `Protobuf-Message` header. JSON and errors omit it.
 - SDKs infer strings for scalars with `encoding.TextMarshaler` and a pointer
   implementing `encoding.TextUnmarshaler`. Remove their SDK `SpecialTypes`
   entries when JSON and text encode the same string for every value.

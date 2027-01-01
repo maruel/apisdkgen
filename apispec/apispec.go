@@ -286,6 +286,12 @@ type ClientScope struct {
 	Parameter  string
 }
 
+// ProtobufPackage returns the proto3 package for the SDK name and version
+// passed to the generator. Use the same inputs when registering server routes.
+func ProtobufPackage(sdkName, version string) string {
+	return strings.ToLower(sdkName) + "." + version
+}
+
 // Route describes a single API endpoint for generated clients and docs. Req
 // supplies the JSON body; path placeholders and query parameters are independent
 // inputs. Typed queries work for JSON endpoints and SSE, including reconnecting
@@ -326,7 +332,22 @@ type Route struct {
 	SkipContentNegotiation bool
 	// ProtobufResponse offers binary success responses on a negotiated GET.
 	// Resp must appear in [Config.ProtobufRoots]. JSON remains the default.
+	// OpenAPI identifies the fully qualified message in x-protobuf-message
+	// on the application/protobuf media type of the 200 response.
+	// On component schemas the same extension holds the short name
+	// relative to the document's x-protobuf-package.
 	ProtobufResponse bool
+}
+
+// ProtobufMessage returns the fully qualified protobuf response message
+// for a validated route, or an empty string for a JSON-only or SSE route.
+// At registration, pass the result of [ProtobufPackage] as pkg and retain
+// the message name for [apidto.SetProtobufHeaders].
+func (r *Route) ProtobufMessage(pkg string) string {
+	if !r.ProtobufResponse {
+		return ""
+	}
+	return pkg + "." + r.Resp.Name()
 }
 
 // Validate checks the route's metadata independently of any selected output.
