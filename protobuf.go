@@ -53,7 +53,7 @@ func (p *protobufField) configure[C ~string](cfg *apispec.Config[C], field *json
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if textScalar(t) && !hasSpecial(cfg.SpecialTypes, t) && !hasSpecial(cfg.SpecialTypes, sf.Type) {
+	if textScalar(t) && declaredType(cfg, t) == nil && declaredType(cfg, sf.Type) == nil {
 		// A named string also has StringKind without a tag, but the
 		// encoder would then bypass the text codec.
 		if !slices.Contains(strings.Split(sf.Tag.Get("protobuf"), ","), "text") {
@@ -86,7 +86,7 @@ func (p *protobufField) configure[C ~string](cfg *apispec.Config[C], field *json
 	// Time and Duration have built-in mappings. A custom mapping for a
 	// pointer or slice containing either would override its JSON shape.
 	builtin := t == apidtoTimeType || t == apidtoDurationType
-	if sf.Type != t && lookupSpecial(cfg, sf.Type) != nil || !builtin && lookupSpecial(cfg, t) != nil {
+	if sf.Type != t && sdkMappingOf(cfg, sf.Type) != nil || !builtin && sdkMappingOf(cfg, t) != nil {
 		return fmt.Errorf("%s: unsupported protobuf mapping for %s", sf.Name, sf.Type)
 	}
 	if builtin && f.ImportedName == "" {

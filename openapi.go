@@ -439,7 +439,7 @@ type jsonSchema struct {
 	AnyOf                []*jsonSchema          `json:"anyOf,omitempty"`
 	OneOf                []*jsonSchema          `json:"oneOf,omitempty"`
 
-	// raw holds the configured [apispec.SpecialType.JSONSchema].
+	// raw holds the configured [apispec.TypeSchema.JSONSchema].
 	raw jsontext.Value
 }
 

@@ -1,6 +1,7 @@
 # Pending apisdkgen release notes
 
-- Migrate SDK string declarations to `Config.StringTypes`, opaque values to
+- Removed `Config.SpecialTypes`, `Storage.SpecialTypes` and `apispec.SpecialType`.
+  Migrate SDK string declarations to `Config.StringTypes`, opaque values to
   `Config.JSONValues`, hand-written codecs to `Config.ClientSources` and
   persisted schemas to `Storage.Schemas`. Remove the corresponding
   `SpecialTypes` entries in the same change. Duplicate declarations fail validation.
@@ -42,6 +43,6 @@
   OpenAPI records each field number in `x-protobuf-number` alongside the
   protobuf name, type and optional or repeated label.
   Reserve retired numbers in `ProtobufReserved`. Generation and verification
-  reject incompatible changes against the previous Git tag. Fields with custom
-  `SpecialTypes` mappings are unsupported. Selecting roots alone leaves
+  reject incompatible changes against the previous Git tag. Fields with
+  explicit SDK mappings are unsupported. Selecting roots alone leaves
   HTTP responses and SDK behavior unchanged.

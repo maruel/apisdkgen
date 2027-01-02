@@ -82,12 +82,15 @@ type testAlwaysNonzeroList []int
 
 func (testAlwaysNonzeroList) IsZero() bool { return false }
 
+type testFixedStrings [1]string
+type testEmptyStrings [0]string
+
 type testJSONKeys struct {
 	Proto       *string            `json:"__proto__,omitempty"`
 	Constructor *string            `json:"constructor,omitempty"`
 	Values      map[string]*string `json:"values"`
-	Fixed       [1]string          `json:"fixed"`
-	Empty       [0]string          `json:"empty,omitempty"`
+	Fixed       testFixedStrings   `json:"fixed"`
+	Empty       testEmptyStrings   `json:"empty,omitempty"`
 }
 
 type testJSONEmptyable struct {
@@ -452,7 +455,10 @@ func testJSONWireClients(t *testing.T) {
 	}
 	t.Run("TypeScript", func(t *testing.T) {
 		t.Parallel()
-		cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[[1]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}, {Type: reflect.TypeFor[[0]string](), TSType: "string[]", DocType: "string[]", TSValidate: "(%[1]s as string[])"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
+		cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, ClientSources: []apispec.ClientSource{
+			{Type: reflect.TypeFor[testFixedStrings](), TSSource: "export type testFixedStrings = string[];", TSValidate: "(%[1]s as string[])"},
+			{Type: reflect.TypeFor[testEmptyStrings](), TSSource: "export type testEmptyStrings = string[];", TSValidate: "(%[1]s as string[])"},
+		}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true}, {Name: "keys", Path: "/keys", Resp: reflect.TypeFor[testJSONKeys](), IsSSE: true}}}
 		root := generate(t, TypeScript, cfg)
 		proto := "special"
 		keysPayload, err := json.Marshal(testJSONKeys{Proto: &proto, Values: map[string]*string{"__proto__": nil, "constructor": nil}})
@@ -667,8 +673,8 @@ func testCustomSourceClients(t *testing.T) {
 	generate := func(t *testing.T, lang Language) string {
 		root := t.TempDir()
 		typ := reflect.TypeFor[testMetaEnvelope]()
-		cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, KotlinPackage: "customcheck", Discriminated: []string{"testCustomMeta"}, ExtraSeeds: []reflect.Type{reflect.TypeFor[testSSEError]()}, ErrorModel: apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSMessageExpr: "err.message", TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"}, SpecialTypes: []apispec.SpecialType{{
-			Type: reflect.TypeFor[testCustomMeta](), TSType: "testCustomMeta", KTType: "testCustomMeta", SwiftType: "testCustomMeta", DocType: "testCustomMeta", TSSource: sources["ts"], KotlinSource: sources["kt"], SwiftSource: sources["swift"], TSValidator: "checkMeta", TSValidate: "checkMeta(%[1]s, %[2]q)", Dependencies: []reflect.Type{reflect.TypeFor[testMetaIdentity]()}, KotlinSymbols: []string{"MetaCodec"}, SwiftSymbols: []string{"MetaKey"},
+		cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, KotlinPackage: "customcheck", Discriminated: []string{"testCustomMeta"}, ExtraSeeds: []reflect.Type{reflect.TypeFor[testSSEError]()}, ErrorModel: apispec.ClientErrorModel{TypeName: "testSSEError", TSCodeExpr: `"UNKNOWN"`, TSMessageExpr: "err.message", TSDetailsExpr: "undefined", KTCodeExpr: `"UNKNOWN"`, KTMessageExpr: "err.message", KTDetailsExpr: "null", SwiftCodeExpr: `"UNKNOWN"`, SwiftMessageExpr: "errResp.message", SwiftDetailsExpr: "nil"}, ClientSources: []apispec.ClientSource{{
+			Type: reflect.TypeFor[testCustomMeta](), TSSource: sources["ts"], KotlinSource: sources["kt"], SwiftSource: sources["swift"], TSValidator: "checkMeta", TSValidate: "checkMeta(%[1]s, %[2]q)", Dependencies: []reflect.Type{reflect.TypeFor[testMetaIdentity]()}, KotlinSymbols: []string{"MetaCodec"}, SwiftSymbols: []string{"MetaKey"},
 		}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: typ, IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "custom", Handler: "onCustom", Resp: reflect.TypeFor[testCustomMeta]()}}}, {Name: "customEvents", Path: "/custom", Resp: reflect.TypeFor[testCustomMeta](), IsSSE: true}}}
 		api := NewAPI(root, "CustomSDK", NewVersion("v1", ".", cfg))
 		api.Languages = []Language{lang}
@@ -961,9 +967,8 @@ func testMCPClients(t *testing.T) {
 			root := t.TempDir()
 			typ := reflect.TypeFor[mcpschematest.JSONRPCRequest]()
 			cfg := apispec.Config[string]{SDKPackagePaths: []string{typ.PkgPath()}, KotlinPackage: "mcpcheck", ExtraSeeds: []reflect.Type{reflect.TypeFor[mcpschematest.JSONRPCNotification](), reflect.TypeFor[mcpschematest.RequestMeta](), reflect.TypeFor[mcpschematest.ServerDiscoverResult]()},
-				SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[jsontext.Value](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}, {Type: reflect.TypeFor[any](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"}},
-				ErrorModel:   apispec.ClientErrorModel{TypeName: "JSONRPCResponse", TSCodeExpr: `String(err.error?.code ?? "UNKNOWN")`, TSMessageExpr: `err.error?.message ?? ""`, TSDetailsExpr: "undefined", KTCodeExpr: `err.error?.code?.toString() ?: "UNKNOWN"`, KTMessageExpr: `err.error?.message ?: ""`, KTDetailsExpr: "null", SwiftCodeExpr: `String(errResp.error?.code ?? 0)`, SwiftMessageExpr: `errResp.error?.message ?? ""`, SwiftDetailsExpr: "nil"},
-				Routes:       []apispec.Route{{Name: "mcp", Method: "POST", Path: "", Req: typ, Resp: reflect.TypeFor[mcpschematest.JSONRPCResponse](), HeadersArg: true}},
+				ErrorModel: apispec.ClientErrorModel{TypeName: "JSONRPCResponse", TSCodeExpr: `String(err.error?.code ?? "UNKNOWN")`, TSMessageExpr: `err.error?.message ?? ""`, TSDetailsExpr: "undefined", KTCodeExpr: `err.error?.code?.toString() ?: "UNKNOWN"`, KTMessageExpr: `err.error?.message ?: ""`, KTDetailsExpr: "null", SwiftCodeExpr: `String(errResp.error?.code ?? 0)`, SwiftMessageExpr: `errResp.error?.message ?? ""`, SwiftDetailsExpr: "nil"},
+				Routes:     []apispec.Route{{Name: "mcp", Method: "POST", Path: "", Req: typ, Resp: reflect.TypeFor[mcpschematest.JSONRPCResponse](), HeadersArg: true}},
 			}
 			if tc.required {
 				cfg.Routes[0].Req = reflect.TypeFor[mcpschematest.RequiredRequest]()
@@ -1257,7 +1262,7 @@ func testTypedQueryClients(t *testing.T) {
 				KotlinPackage:   "querycheck",
 				APIDocTitle:     "Typed query fixture",
 				ErrorCodes:      []apispec.ErrorCodeSpec[testGeneratedErrorCode]{{Code: testGeneratedCodeBadRequest, Status: 400}, {Code: testGeneratedCodeUnknown, Status: 500}},
-				SpecialTypes:    []apispec.SpecialType{{Type: reflect.TypeFor[testQueryIDs](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", JSONSchema: `{"type": "string", "pattern": "^[a-z]+(,[a-z]+)*$"}`}, {Type: reflect.TypeFor[testQueryScalar](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}},
+				StringTypes:     []apispec.TypeSchema{{Type: reflect.TypeFor[testQueryIDs](), JSONSchema: `{"type": "string", "pattern": "^[a-z]+(,[a-z]+)*$"}`}, {Type: reflect.TypeFor[testQueryScalar]()}},
 				Routes: []apispec.Route{
 					{Name: "list", Method: "GET", Path: "/items/{queryPath}", Query: reflect.TypeFor[testQueryInput](), Resp: reflect.TypeFor[testSDKEvent]()},
 					{Name: "update", Method: "POST", Path: "/items", Query: reflect.TypeFor[testQueryInput](), Req: reflect.TypeFor[testSDKEvent](), Resp: reflect.TypeFor[testSDKEvent](), HeadersArg: true},

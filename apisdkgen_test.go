@@ -218,7 +218,7 @@ type testIgnoredCycle struct {
 	Ignored testRecursiveSlice `json:"-"`
 	hidden  testRecursiveMap
 }
-type testSpecialCycle struct {
+type testRecursiveResponse struct {
 	Value testRecursiveSlice `json:"value"`
 }
 
@@ -352,21 +352,21 @@ func TestAPI(t *testing.T) {
 				t.Parallel()
 				// Each target accepts every recursive or colliding layout listed for it.
 				for _, tc := range []struct {
-					target  Language
-					seeds   []reflect.Type
-					special bool
+					target      Language
+					seeds       []reflect.Type
+					mapAsString bool
 				}{
 					{TypeScript, []reflect.Type{reflect.TypeFor[testRecursiveNode](), reflect.TypeFor[testRecursiveSlice](), reflect.TypeFor[testRecursiveMap](), reflect.TypeFor[testRecursivePointerRoot](), reflect.TypeFor[testRecursiveSliceRoot](), reflect.TypeFor[testRecursiveMapRoot](), reflect.TypeFor[testContainerRoot](), reflect.TypeFor[JSONValue]()}, false},
 					{Kotlin, []reflect.Type{reflect.TypeFor[testRecursiveNode](), reflect.TypeFor[testRecursivePointerRoot](), reflect.TypeFor[testRecursiveSliceRoot](), reflect.TypeFor[testRecursiveMapRoot](), reflect.TypeFor[testTree](), reflect.TypeFor[testContainerRoot](), reflect.TypeFor[APIClient]()}, false},
-					{Swift, []reflect.Type{reflect.TypeFor[testRecursiveSliceRoot](), reflect.TypeFor[testRecursiveMapRoot](), reflect.TypeFor[testTree](), reflect.TypeFor[testContainerRoot](), reflect.TypeFor[testIgnoredCycle](), reflect.TypeFor[testSpecialCycle]()}, true},
+					{Swift, []reflect.Type{reflect.TypeFor[testRecursiveSliceRoot](), reflect.TypeFor[testRecursiveMapRoot](), reflect.TypeFor[testTree](), reflect.TypeFor[testContainerRoot](), reflect.TypeFor[testIgnoredCycle](), reflect.TypeFor[testRecursiveResponse]()}, true},
 				} {
 					t.Run(string(tc.target), func(t *testing.T) {
 						t.Parallel()
 						dir := filepath.Join(t.TempDir(), "sdk")
 						cfg := discoveryConfig(tc.seeds[0])
 						cfg.ExtraSeeds = append(cfg.ExtraSeeds, tc.seeds[1:]...)
-						if tc.special {
-							cfg.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testRecursiveSlice](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
+						if tc.mapAsString {
+							cfg.StringTypes = []apispec.TypeSchema{{Type: reflect.TypeFor[testRecursiveSlice]()}}
 						}
 						api := NewAPI(dir, "FixtureSDK", NewVersion("v1", ".", cfg))
 						api.Languages = []Language{tc.target}
@@ -437,8 +437,8 @@ type É string
 						t.Parallel()
 						root := t.TempDir()
 						typ := reflect.TypeFor[testCustomMeta]()
-						cfg := apispec.Config[string]{KotlinPackage: "customcheck", SpecialTypes: []apispec.SpecialType{{
-							Type: typ, TSType: typ.Name(), KTType: typ.Name(), SwiftType: typ.Name(),
+						cfg := apispec.Config[string]{KotlinPackage: "customcheck", ClientSources: []apispec.ClientSource{{
+							Type:         typ,
 							TSSource:     "export type testCustomMeta = string;" + suffix,
 							KotlinSource: "typealias testCustomMeta = String" + suffix,
 							SwiftSource:  "typealias testCustomMeta = String" + suffix,
@@ -464,7 +464,7 @@ type É string
 				t.Parallel()
 				for _, lang := range []Language{TypeScript, Kotlin, Swift} {
 					api := NewAPI(filepath.Join(t.TempDir(), "sdk"), "FixtureSDK", specVersion(func(c *apispec.Config[string]) {
-						c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testOmitValue](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
+						c.StringTypes = []apispec.TypeSchema{{Type: reflect.TypeFor[testOmitValue]()}}
 						c.Routes[0].Query = reflect.TypeFor[testOmitEmptyQuery]()
 					}))
 					api.Languages = []Language{lang}
@@ -857,8 +857,8 @@ func testGeneratePackage(t *testing.T) {
 			{Code: testGeneratedCodeUnknown, Status: 500},
 			{Code: testGeneratedCodeBadRequest, Status: 400},
 		},
-		SpecialTypes: []apispec.SpecialType{
-			{Type: reflect.TypeFor[jsontext.Value](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s", JSONSchema: `{"type": "object", "description": "Free-form <metadata>."}`},
+		JSONValues: []apispec.JSONValue{
+			{Type: reflect.TypeFor[jsontext.Value](), JSONSchema: `{"type": "object", "description": "Free-form <metadata>."}`},
 		},
 		ClientScopes: []apispec.ClientScope{{Name: "workspace", PathPrefix: "/workspaces/{ws}", Parameter: "ws"}},
 		Routes: []apispec.Route{
@@ -1007,10 +1007,10 @@ func testGenerateInvalidSpecification(t *testing.T) {
 	}
 	event := reflect.TypeFor[testSDKEvent]()
 	meta := reflect.TypeFor[testCustomMeta]()
-	custom := func(change func(*apispec.SpecialType), routes ...apispec.Route) Version {
-		mapping := apispec.SpecialType{Type: meta, TSType: meta.Name(), KTType: meta.Name(), SwiftType: meta.Name(), TSSource: "export interface testCustomMeta {}", KotlinSource: "class testCustomMeta", SwiftSource: "struct testCustomMeta {}"}
+	custom := func(change func(*apispec.ClientSource), routes ...apispec.Route) Version {
+		mapping := apispec.ClientSource{Type: meta, TSSource: "export interface testCustomMeta {}", KotlinSource: "class testCustomMeta", SwiftSource: "struct testCustomMeta {}"}
 		change(&mapping)
-		return NewVersion("v1", ".", apispec.Config[string]{KotlinPackage: "fixture.api", SDKPackagePaths: []string{meta.PkgPath()}, SpecialTypes: []apispec.SpecialType{mapping}, Routes: routes})
+		return NewVersion("v1", ".", apispec.Config[string]{KotlinPackage: "fixture.api", SDKPackagePaths: []string{meta.PkgPath()}, ClientSources: []apispec.ClientSource{mapping}, Routes: routes})
 	}
 	discovery := func(seed reflect.Type, change func(*apispec.Config[testGeneratedErrorCode])) Version {
 		cfg := discoveryConfig(seed)
@@ -1092,7 +1092,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"nonscalar query field", TypeScript, specVersion(query(reflect.TypeFor[testNonScalarQuery]())), `invalid API specification: routes[0] ("getEvent"): query field "values" has nonscalar type []string`},
 		{"nonscalar query mapping", Swift, specVersion(func(c *apispec.Config[string]) {
 			c.Routes[0].Query = reflect.TypeFor[testNonScalarQuery]()
-			c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[[]string](), TSType: "string[]", KTType: "List<String>", SwiftType: "[String]"}}
+			c.JSONValues = []apispec.JSONValue{{Type: reflect.TypeFor[[]string]()}}
 		}), `invalid API specification: routes[0] ("getEvent"): query field "values" must map to a scalar in each selected language`},
 		{"query field ignored by JSON", TypeScript, specVersion(query(reflect.TypeFor[ignored]())), `invalid API specification: routes[0] ("getEvent"): apisdkgen.ignored.Token: query field "token" is not visible in JSON`},
 		{"unexported query field", TypeScript, specVersion(query(reflect.TypeFor[private]())), `invalid API specification: routes[0] ("getEvent"): apisdkgen.private.token: query field "token" is not visible in JSON`},
@@ -1104,7 +1104,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"Swift integer map key", Swift, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testIntKeyMap]() }), `testIntKeyMap.values: generated Swift JSON maps require string keys: map[int]string`},
 		{"native query type collision", Swift, specVersion(func(c *apispec.Config[string]) {
 			c.Routes[0].Query = reflect.TypeFor[testQueryInput]()
-			c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testQueryIDs](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
+			c.StringTypes = []apispec.TypeSchema{{Type: reflect.TypeFor[testQueryIDs]()}}
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[testQueryInputQuery]())
 		}), `invalid SDK types: generated query type name "testQueryInputQuery" for apisdkgen.testQueryInput conflicts with apisdkgen.testQueryInputQuery`},
 		{"Kotlin protobuf reader", Kotlin, protoReader(reflect.TypeFor[ProtobufResponseReader]()), `invalid SDK types: generated Kotlin type name "ProtobufResponseReader" conflicts with a generated declaration`},
@@ -1115,16 +1115,16 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		}), `invalid SDK types: generated Swift type name "Foundation" conflicts with a generated declaration`},
 		{"non-ASCII alias name", TypeScript, NewVersion("v1", aliasSource, apispec.Config[string]{SDKPackagePaths: []string{event.PkgPath()}, ExtraSeeds: []reflect.Type{reflect.TypeFor[É]()}}), `invalid SDK types: invalid generated alias name "É"`},
 		{"Swift named map key", Swift, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testNamedKeyMap]() }), `testNamedKeyMap.values: generated Swift JSON maps require string keys: map[apisdkgen.testMapKey]int maps to testMapKey`},
-		{"JSON string option", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONStringOption]() }), `loading docs: apisdkgen.testJSONStringOption.Value: json option string is not supported; use an explicit wire field or a SpecialTypes entry`},
+		{"JSON string option", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONStringOption]() }), `loading docs: apisdkgen.testJSONStringOption.Value: json option string is not supported; use an explicit wire field or an explicit mapping`},
 		{"embedded pointer", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONPointerEmbed]() }), `loading docs: apisdkgen.testJSONPointerEmbed.ClientScope: embedded pointer fields may be absent from JSON; embed by value or give the field a JSON name`},
 		{"embedded foreign struct", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testJSONForeignEmbed]() }), `loading docs: apisdkgen.testJSONForeignEmbed.ClientScope: embedded struct package "github.com/maruel/apisdkgen/apispec" is not an SDK package; add it to SDKPackagePaths or give the field a JSON name`},
-		{"custom marshaler without mapping", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testCustomMarshaler]() }), `loading docs: apisdkgen.testCustomMarshaler has a custom JSON or text marshaler; configure SpecialTypes`},
-		{"recursive response container", TypeScript, specVersion(sse(reflect.TypeFor[testSpecialCycle](), nil)), `validatetestSpecialCycle: testSpecialCycle.value: recursive response container apisdkgen.testRecursiveSlice is unsupported`},
+		{"custom marshaler without mapping", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testCustomMarshaler]() }), `loading docs: apisdkgen.testCustomMarshaler has a custom JSON or text marshaler; declare the wire representation`},
+		{"recursive response container", TypeScript, specVersion(sse(reflect.TypeFor[testRecursiveResponse](), nil)), `validatetestRecursiveResponse: testRecursiveResponse.value: recursive response container apisdkgen.testRecursiveSlice is unsupported`},
 		{"slice SSE root", Kotlin, specVersion(sse(reflect.TypeFor[testRootList](), nil)), `invalid SDK types: pointer, slice, or map SSE root apisdkgen.testRootList is unsupported in Kotlin and Swift`},
 		{"byte-container SSE event", Swift, specVersion(sse(event, reflect.TypeFor[testRootBytes]())), `invalid SDK types: pointer, slice, or map SSE root apisdkgen.testRootBytes is unsupported in Kotlin and Swift`},
 		{"omitempty bool", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testOmitEmptyBool]() }), `invalid SDK types: apisdkgen.testOmitEmptyBool.Flag: encoding/json/v2 never omits bool with omitempty; use omitzero or drop the option`},
 		{"omitempty value struct in query and body", TypeScript, specVersion(func(c *apispec.Config[string]) {
-			c.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testOmitValue](), TSType: "string", KTType: "String", SwiftType: "String", DocType: "string"}}
+			c.StringTypes = []apispec.TypeSchema{{Type: reflect.TypeFor[testOmitValue]()}}
 			c.Routes[0] = apispec.Route{Name: "put", Method: "POST", Path: "/", Req: reflect.TypeFor[testOmitEmptyQuery](), Query: reflect.TypeFor[testOmitEmptyQuery](), Resp: event}
 		}), `invalid SDK types: apisdkgen.testOmitEmptyQuery.V: encoding/json/v2 never omits apisdkgen.testOmitValue with omitempty; use omitzero or drop the option`},
 		{"omitempty struct with a required field", Kotlin, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testOmitEmptyStruct]() }), `invalid SDK types: apisdkgen.testOmitEmptyStruct.V: encoding/json/v2 never omits apisdkgen.testOpenAPIBase with omitempty; use omitzero or drop the option`},
@@ -1137,7 +1137,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"duration", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testDuration]() }), `loading docs: time.Duration has no SDK form; use apidto.Duration`},
 		{"time", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTime]() }), `loading docs: time.Time has no SDK form; use apidto.Time`},
 		{"time map key", TypeScript, specVersion(func(c *apispec.Config[string]) { c.Routes[0].Resp = reflect.TypeFor[testTimeKey]() }), `loading docs: map[apidto.Time]int: apidto.Time is not a map key`},
-		{"validator of a special type", TypeScript, specVersion(func(c *apispec.Config[string]) {
+		{"validator of built-in time", TypeScript, specVersion(func(c *apispec.Config[string]) {
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[Time]())
 			c.Routes = append(c.Routes, apispec.Route{Name: "ticks", Path: "/ticks", Resp: reflect.TypeFor[apidto.Time](), IsSSE: true})
 		}), `invalid SDK types: TypeScript validator "validateTime" of apidto.Time conflicts with another declaration`},
@@ -1146,7 +1146,7 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"recursive map in Swift", Swift, discovery(reflect.TypeFor[testRecursiveMap](), func(*apispec.Config[testGeneratedErrorCode]) {}), "invalid SDK types: Swift does not support recursive container alias apisdkgen.testRecursiveMap"},
 		{"recursive pointer", TypeScript, discovery(reflect.TypeFor[testRecursivePointer](), func(*apispec.Config[testGeneratedErrorCode]) {}), "loading docs: recursive pointer type apisdkgen.testRecursivePointer is unsupported"},
 		{"inline recursive struct in Swift", Swift, discovery(reflect.TypeFor[testRecursiveNode](), func(*apispec.Config[testGeneratedErrorCode]) {}), "invalid SDK types: unsupported Swift inline recursive struct apisdkgen.testRecursiveNode"},
-		{"recursive container outside SDK packages", TypeScript, discovery(reflect.TypeFor[testRecursiveMap](), func(c *apispec.Config[testGeneratedErrorCode]) { c.SDKPackagePaths = nil }), "loading docs: recursive container apisdkgen.testRecursiveMap must belong to an SDK package or have a SpecialType mapping"},
+		{"recursive container outside SDK packages", TypeScript, discovery(reflect.TypeFor[testRecursiveMap](), func(c *apispec.Config[testGeneratedErrorCode]) { c.SDKPackagePaths = nil }), "loading docs: recursive container apisdkgen.testRecursiveMap must belong to an SDK package or have an explicit mapping"},
 		{"reflected name collision", TypeScript, discovery(reflect.TypeFor[ClientScope](), func(c *apispec.Config[testGeneratedErrorCode]) {
 			c.ExtraSeeds = append(c.ExtraSeeds, reflect.TypeFor[apispec.ClientScope]())
 			c.SDKPackagePaths = append(c.SDKPackagePaths, reflect.TypeFor[apispec.ClientScope]().PkgPath())
@@ -1166,15 +1166,15 @@ func testGenerateInvalidSpecification(t *testing.T) {
 		{"TypeScript error code constant", TypeScript, discovery(event, func(c *apispec.Config[testGeneratedErrorCode]) {
 			c.ErrorCodes = []apispec.ErrorCodeSpec[testGeneratedErrorCode]{{Code: "A_B", Status: 400}, {Code: "A__B", Status: 401}}
 		}), `invalid SDK types: TypeScript value name "testGeneratedErrorCodeAB" is duplicated`},
-		{"custom source missing for a target", Swift, custom(func(s *apispec.SpecialType) { s.SwiftSource = "" }), `invalid SDK types: custom source for apisdkgen.testCustomMeta is missing for a selected target`},
-		{"Kotlin custom symbol collision", Kotlin, custom(func(s *apispec.SpecialType) { s.KotlinSymbols = []string{"JSONPresence"} }), `invalid SDK types: Kotlin custom symbol "JSONPresence" conflicts with a generated declaration`},
-		{"Swift custom symbol collision", Swift, custom(func(s *apispec.SpecialType) { s.SwiftSymbols = []string{"JSONValue"} }), `invalid SDK types: Swift custom symbol "JSONValue" conflicts with a generated declaration`},
-		{"custom validator collides with helper", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "asString"; s.TSValidate = "asString(%[1]s,%[2]q)" }), `invalid SDK types: TypeScript custom validator "asString" conflicts with a generated declaration`},
-		{"custom validator collides with global", TypeScript, custom(func(s *apispec.SpecialType) { s.TSValidator = "JSON"; s.TSValidate = "JSON(%[1]s)" }), `invalid SDK types: TypeScript custom validator "JSON" conflicts with a generated declaration`},
-		{"custom scalar collides with a global", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[Date](), TSType: "Date", TSSource: "export type Date = string"}}}), `invalid SDK types: TypeScript type name "Date" conflicts with a generated declaration`},
-		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SDKPackagePaths: []string{reflect.TypeFor[ValidatorInput]().PkgPath()}, SpecialTypes: []apispec.SpecialType{{Type: reflect.TypeFor[ValidatorInput](), TSType: "ValidatorInput", TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
-		{"custom SSE field without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: reflect.TypeFor[testMetaEnvelope](), IsSSE: true}), `validatetestMetaEnvelope: testMetaEnvelope.meta: response type apisdkgen.testCustomMeta requires TSValidate`},
-		{"custom SSE event without validator", TypeScript, custom(func(*apispec.SpecialType) {}, apispec.Route{Name: "events", Path: "/events", Resp: event, IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "custom", Handler: "onCustom", Resp: meta}}}), `invalid SDK types: response type apisdkgen.testCustomMeta requires TSValidate`},
+		{"custom source missing for a target", Swift, custom(func(s *apispec.ClientSource) { s.SwiftSource = "" }), `invalid SDK types: custom source for apisdkgen.testCustomMeta is missing for a selected target`},
+		{"Kotlin custom symbol collision", Kotlin, custom(func(s *apispec.ClientSource) { s.KotlinSymbols = []string{"JSONPresence"} }), `invalid SDK types: Kotlin custom symbol "JSONPresence" conflicts with a generated declaration`},
+		{"Swift custom symbol collision", Swift, custom(func(s *apispec.ClientSource) { s.SwiftSymbols = []string{"JSONValue"} }), `invalid SDK types: Swift custom symbol "JSONValue" conflicts with a generated declaration`},
+		{"custom validator collides with helper", TypeScript, custom(func(s *apispec.ClientSource) { s.TSValidator = "asString"; s.TSValidate = "asString(%[1]s,%[2]q)" }), `invalid SDK types: TypeScript custom validator "asString" conflicts with a generated declaration`},
+		{"custom validator collides with global", TypeScript, custom(func(s *apispec.ClientSource) { s.TSValidator = "JSON"; s.TSValidate = "JSON(%[1]s)" }), `invalid SDK types: TypeScript custom validator "JSON" conflicts with a generated declaration`},
+		{"custom scalar collides with a global", TypeScript, NewVersion("v1", ".", apispec.Config[string]{ClientSources: []apispec.ClientSource{{Type: reflect.TypeFor[Date](), TSSource: "export type Date = string"}}}), `invalid SDK types: TypeScript type name "Date" conflicts with a generated declaration`},
+		{"custom SSE root collides with validator namespace", TypeScript, NewVersion("v1", ".", apispec.Config[string]{SDKPackagePaths: []string{reflect.TypeFor[ValidatorInput]().PkgPath()}, ClientSources: []apispec.ClientSource{{Type: reflect.TypeFor[ValidatorInput](), TSSource: "export interface ValidatorInput {}", TSValidate: "(%[1]s as ValidatorInput)"}}, Routes: []apispec.Route{{Name: "events", Path: "/events", Resp: reflect.TypeFor[ValidatorInput](), IsSSE: true}}}), `invalid SDK types: TypeScript type name "ValidatorInput" conflicts with a generated declaration`},
+		{"custom SSE field without validator", TypeScript, custom(func(*apispec.ClientSource) {}, apispec.Route{Name: "events", Path: "/events", Resp: reflect.TypeFor[testMetaEnvelope](), IsSSE: true}), `validatetestMetaEnvelope: testMetaEnvelope.meta: response type apisdkgen.testCustomMeta requires TSValidate`},
+		{"custom SSE event without validator", TypeScript, custom(func(*apispec.ClientSource) {}, apispec.Route{Name: "events", Path: "/events", Resp: event, IsSSE: true, SSEEvents: []apispec.SSEEvent{{Name: "custom", Handler: "onCustom", Resp: meta}}}), `invalid SDK types: response type apisdkgen.testCustomMeta requires TSValidate`},
 		{"OpenAPI path parameter spelling", TypeScript, specVersion(func(c *apispec.Config[string]) {
 			c.Routes = []apispec.Route{{Name: "get", Method: http.MethodGet, Path: "/items/{id}", Resp: event}, {Name: "remove", Method: http.MethodDelete, Path: "/items/{itemID}", Resp: event}}
 		}), `OpenAPI document: routes[1] ("remove"): path /items/{itemID} renames the parameters of /items/{id} in routes[0] ("get"); OpenAPI requires one spelling per path`},

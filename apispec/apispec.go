@@ -1,4 +1,4 @@
-// Spec types: Config, Route, SSEEvent, error codes, SpecialType, Storage, encoding/json/v2 field rules
+// Spec types: Config, Route, SSEEvent, error codes, ClientSource, Storage, encoding/json/v2 field rules
 
 // Package apispec exposes API SDK and storage schema specification types.
 //
@@ -16,7 +16,7 @@
 // bytes is a base64 string, "" when nil. Two fields of one struct sharing a
 // name, an embedded map or [jsontext.Value], which holds unknown members, and the
 // string and format options are unsupported. A type with a JSON or text codec
-// needs a [SpecialType] entry with the following exception for SDKs.
+// needs an explicit mapping unless the generator recognizes its wire format.
 // SDKs infer a string for a scalar implementing [encoding.TextMarshaler]
 // whose pointer implements [encoding.TextUnmarshaler]. Its JSON encoding
 // must match its text as a string for every value. The generator checks
@@ -46,7 +46,7 @@
 //
 // [Config.ProtobufRoots] selects DTO graphs independently of the JSON routes. Every
 // visible JSON field must have a protobuf number, including nested messages.
-// Fields with [Config.SpecialTypes] overrides cannot participate in a protobuf graph.
+// Fields with explicit SDK mappings cannot participate in a protobuf graph.
 // Use fixed-width 32-bit or 64-bit integer fields. Tag [apidto.Time] and
 // [apidto.Duration] with the message option to import google.protobuf.Timestamp
 // and google.protobuf.Duration. REST JSON uses numeric seconds independently
@@ -74,7 +74,7 @@
 // An SDK type describes what the server writes; the server reads an absent
 // member or null as the zero value. A field without omitempty or omitzero is
 // required, and null only if its value can encode as null: a pointer, an
-// interface, or a [SpecialType] whose mapped types admit any JSON value. An
+// interface, or an opaque [JSONValue]. An
 // omitempty field is omitted when its value encodes as null, "", [], or {}, so
 // it is never null. Generation rejects omitempty on a JSON field that never
 // encodes so, such as a bool, a number, a non-empty array, or a struct with a
@@ -82,7 +82,7 @@
 // there. A type that only the Query field of [Route] reaches keeps omitempty,
 // as no JSON encoder writes it. An omitzero field is omitted when its Go value
 // is zero, and null only when a non-zero value encodes as null, such as a
-// pointer to a nil pointer. A [SpecialType] of a string, slice, map, pointer,
+// pointer to a nil pointer. An explicit mapping of a string, slice, map, pointer,
 // or interface kind may encode as an empty value, and one of an array kind may
 // only when its length is zero. For another kind the generator assumes an empty
 // encoding is possible only for opaque values declared in [Config.JSONValues].
@@ -95,7 +95,7 @@
 // structs outside SDKPackagePaths, and Swift dictionary keys that do not map
 // to String are unsupported. TypeScript validators support recursive
 // structs but not recursive container aliases. Use a wire-specific DTO or
-// special mapping when needed.
+// an explicit client declaration when needed.
 package apispec
 
 import (
@@ -170,9 +170,6 @@ type Config[C ~string] struct {
 	JSONValues []JSONValue
 	// ClientSources supplies consumer-owned code for named SDK types.
 	ClientSources []ClientSource
-	// SpecialTypes is the legacy mapping mechanism. Migrate to StringTypes,
-	// JSONValues or ClientSources before the next breaking release.
-	SpecialTypes []SpecialType
 	// Discriminated names types whose kind field selects a payload field. The
 	// clients reject a value that lacks the payload of its kind and accept an
 	// unknown kind; the Kotlin constructor also rejects it.
@@ -197,47 +194,19 @@ func (c *Config[C]) Validate() error {
 			return fmt.Errorf("ExtraSeeds[%d]: type must not be nil", i)
 		}
 	}
-	specialTypes := map[reflect.Type]struct{}{}
-	for i := range c.SpecialTypes {
-		special := &c.SpecialTypes[i]
-		if special.Type == nil {
-			return fmt.Errorf("SpecialTypes[%d]: type must not be nil", i)
-		}
-		if err := checkTimeEntry(special.Type); err != nil {
-			return fmt.Errorf("SpecialTypes[%d]: %w", i, err)
-		}
-		if _, ok := specialTypes[special.Type]; ok {
-			return fmt.Errorf("SpecialTypes[%d]: duplicate type %s", i, special.Type)
-		}
-		specialTypes[special.Type] = struct{}{}
-		if (special.TSSource != "" && special.TSType != special.Type.Name()) || (special.KotlinSource != "" && special.KTType != special.Type.Name()) || (special.SwiftSource != "" && special.SwiftType != special.Type.Name()) ||
-			((special.TSSource != "" || special.KotlinSource != "" || special.SwiftSource != "") && !isIdentifier(special.Type.Name())) {
-			return fmt.Errorf("SpecialTypes[%d]: source mapping must name its Go type", i)
-		}
-		if special.TSValidator != "" && (special.TSSource == "" || !isIdentifier(special.TSValidator) || special.TSValidate == "") {
-			return fmt.Errorf("SpecialTypes[%d]: TSValidator requires TypeScript source, a valid name, and TSValidate", i)
-		}
-		if special.JSONSchema != "" && !isJSONObject(special.JSONSchema) {
-			return fmt.Errorf("SpecialTypes[%d]: JSONSchema must be a JSON object", i)
-		}
-		for j, dep := range special.Dependencies {
-			if dep == nil {
-				return fmt.Errorf("SpecialTypes[%d]: Dependencies[%d] must not be nil", i, j)
-			}
-		}
-	}
+	declared := map[reflect.Type]struct{}{}
 	for i, m := range c.StringTypes {
-		if err := checkSchema(specialTypes, m.Type, m.JSONSchema); err != nil {
+		if err := checkSchema(declared, m.Type, m.JSONSchema); err != nil {
 			return fmt.Errorf("StringTypes[%d]: %w", i, err)
 		}
 	}
 	for i, m := range c.JSONValues {
-		if err := checkSchema(specialTypes, m.Type, m.JSONSchema); err != nil {
+		if err := checkSchema(declared, m.Type, m.JSONSchema); err != nil {
 			return fmt.Errorf("JSONValues[%d]: %w", i, err)
 		}
 	}
 	for i := range c.ClientSources {
-		if err := c.ClientSources[i].validate(specialTypes); err != nil {
+		if err := c.ClientSources[i].validate(declared); err != nil {
 			return fmt.Errorf("ClientSources[%d]: %w", i, err)
 		}
 	}
@@ -523,38 +492,6 @@ func (s *ClientSource) validate(seen map[reflect.Type]struct{}) error {
 	return nil
 }
 
-// SpecialType defines custom mappings for Go types that need non-standard serialization.
-// For a named custom wire type, provide source for each selected language and
-// use the Go type's name in the corresponding type mapping. The consumer owns
-// the supplied code and must test that its codecs preserve the wire format.
-// TSValidate validates it in a response; TSValidator identifies an exported
-// function when that expression calls one from TSSource.
-type SpecialType struct {
-	Type       reflect.Type
-	TSType     string // TypeScript type
-	KTType     string // Kotlin type
-	SwiftType  string // Swift type
-	DocType    string // API doc type
-	TSValidate string // TS validator format string: %[1]s=pathExpr, %[2]q=pathLit
-	// Source strings define the named type and its codecs in each target language.
-	// Each source may include imports and must declare the mapped Go type's name.
-	TSSource     string
-	KotlinSource string
-	SwiftSource  string
-	// Dependencies are Go DTO types referenced by the supplied source.
-	Dependencies []reflect.Type
-	// JSONSchema is a JSON Schema 2020-12 object describing the wire value in
-	// the OpenAPI document. Without it, the schema is unconstrained and carries
-	// DocType as its description. [Storage] requires it.
-	JSONSchema string
-	// TSValidator names an exported function in TSSource used by TSValidate.
-	TSValidator string
-	// KotlinSymbols and SwiftSymbols list every additional top-level declaration
-	// in the corresponding source so generated-name collisions can be rejected.
-	KotlinSymbols []string
-	SwiftSymbols  []string
-}
-
 // Format selects the struct tags and presence rules of a persisted encoding.
 type Format string
 
@@ -576,7 +513,7 @@ const (
 	// A "-" tag hides a field and a tag name renames it; tag options do not
 	// change decoding. An embedded struct without a tag name is flattened after
 	// the fields of its level, and the first field of a name wins. A byte
-	// slice has no TOML form and needs a SpecialTypes entry.
+	// slice has no TOML form and needs a storage schema.
 	//
 	// An apidto time type is a TOML integer or float of seconds, such as
 	// timeout = 1.5, written in plain decimal: underscores, a leading "+",
@@ -594,15 +531,12 @@ const (
 // A type in Types must not have its own schema.
 //
 // Interface types and types with a custom marshaler or unmarshaler need an
-// explicit schema: for JSON, see [JSON]; for TOML, an entry in SpecialTypes
-// for a type with a text codec. Storage reads only the Type and JSONSchema of
-// each entry, so it can share entries with an SDK [Config].
+// explicit schema in Schemas unless the format supplies one. See [JSON] and [TOML].
 type Storage struct {
 	Format Format
 	Types  []reflect.Type
 	// Schemas declares storage constraints independently of client codecs.
-	Schemas      []TypeSchema
-	SpecialTypes []SpecialType
+	Schemas []TypeSchema
 	// Cache marks data that readers discard when its version differs, so a
 	// new version may replace the released one instead of being its copy.
 	Cache bool
@@ -613,25 +547,9 @@ func (s *Storage) Validate() error {
 	if s.Format != JSON && s.Format != TOML {
 		return fmt.Errorf("unsupported format %q; want %s or %s", s.Format, JSON, TOML)
 	}
-	specials := map[reflect.Type]struct{}{}
-	for i := range s.SpecialTypes {
-		special := &s.SpecialTypes[i]
-		if special.Type == nil {
-			return fmt.Errorf("SpecialTypes[%d]: type must not be nil", i)
-		}
-		if err := checkTimeEntry(special.Type); err != nil {
-			return fmt.Errorf("SpecialTypes[%d]: %w", i, err)
-		}
-		if _, ok := specials[special.Type]; ok {
-			return fmt.Errorf("SpecialTypes[%d]: duplicate type %s", i, special.Type)
-		}
-		specials[special.Type] = struct{}{}
-		if !isJSONObject(special.JSONSchema) {
-			return fmt.Errorf("SpecialTypes[%d]: JSONSchema of %s must be a JSON object", i, special.Type)
-		}
-	}
+	declared := map[reflect.Type]struct{}{}
 	for i, m := range s.Schemas {
-		if err := checkSchema(specials, m.Type, m.JSONSchema); err != nil {
+		if err := checkSchema(declared, m.Type, m.JSONSchema); err != nil {
 			return fmt.Errorf("storage.Schemas[%d]: %w", i, err)
 		}
 		if m.JSONSchema == "" {
@@ -669,7 +587,7 @@ func checkSchema(seen map[reflect.Type]struct{}, t reflect.Type, schema string) 
 	return nil
 }
 
-// checkTimeEntry rejects a SpecialTypes entry for t that replaces the built-in
+// checkTimeEntry rejects a declaration for t that replaces the built-in
 // apidto time mapping.
 func checkTimeEntry(t reflect.Type) error {
 	if t == reflect.TypeFor[apidto.Time]() || t == reflect.TypeFor[apidto.Duration]() {

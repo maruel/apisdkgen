@@ -28,7 +28,7 @@ func TestConfig(t *testing.T) {
 				{"empty specification", Config[string]{}},
 				{"output rules are deferred", Config[string]{KotlinPackage: "invalid..package", Routes: []Route{{Name: "events", IsSSE: true, Path: "/{onReady}", Resp: reflect.TypeFor[testResponse](), SSEEvents: []SSEEvent{{Name: "ready", Handler: "onReady"}, {Name: "failed", Handler: "onError"}}}}}},
 				{"scoped method names are output dependent", Config[string]{ClientScopes: []ClientScope{{Name: "ws", PathPrefix: "/ws/{id}", Parameter: "id"}}, Routes: []Route{{Name: "get", Method: "GET", Path: "/event", Resp: reflect.TypeFor[testResponse]()}, {Name: "get", Method: "GET", Path: "/ws/{id}", Resp: reflect.TypeFor[testResponse]()}}}},
-				{"special type with source and schema", Config[string]{SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testCustom](), TSType: "testCustom", TSSource: "export type testCustom = string", TSValidator: "check", TSValidate: "check(%[1]s)", JSONSchema: `{"type": "string"}`}}}},
+				{"client source with response validator", Config[string]{ClientSources: []ClientSource{{Type: reflect.TypeFor[testCustom](), TSSource: "export type testCustom = string", TSValidator: "check", TSValidate: "check(%[1]s)"}}}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -40,11 +40,11 @@ func TestConfig(t *testing.T) {
 		})
 		t.Run("error", func(t *testing.T) {
 			t.Parallel()
-			special := func(change func(*SpecialType)) func(*Config[string]) {
+			source := func(change func(*ClientSource)) func(*Config[string]) {
 				return func(c *Config[string]) {
-					s := SpecialType{Type: reflect.TypeFor[testCustom](), TSType: "testCustom", TSSource: "export type testCustom = string"}
+					s := ClientSource{Type: reflect.TypeFor[testCustom](), TSSource: "export type testCustom = string"}
 					change(&s)
-					c.SpecialTypes = []SpecialType{s}
+					c.ClientSources = []ClientSource{s}
 				}
 			}
 			for _, tc := range []struct {
@@ -56,10 +56,6 @@ func TestConfig(t *testing.T) {
 					c.Routes = []Route{{Name: "read", Method: "GET", Resp: reflect.TypeFor[testResponse](), ProtobufResponse: true}}
 				}, `routes[0] ("read"): protobuf response must be in ProtobufRoots`},
 				{"nil seed", func(c *Config[string]) { c.ExtraSeeds = []reflect.Type{nil} }, `ExtraSeeds[0]: type must not be nil`},
-				{"legacy and string", func(c *Config[string]) {
-					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testCustom]()}}
-					c.StringTypes = []TypeSchema{{Type: reflect.TypeFor[testCustom]()}}
-				}, "StringTypes[0]: duplicate type apispec.testCustom"},
 				{"string and opaque JSON", func(c *Config[string]) {
 					c.StringTypes = []TypeSchema{{Type: reflect.TypeFor[testCustom]()}}
 					c.JSONValues = []JSONValue{{Type: reflect.TypeFor[testCustom]()}}
@@ -67,17 +63,23 @@ func TestConfig(t *testing.T) {
 				{"missing source", func(c *Config[string]) {
 					c.ClientSources = []ClientSource{{Type: reflect.TypeFor[testCustom]()}}
 				}, "ClientSources[0]: at least one source is required"},
-				{"nil special type", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{}} }, `SpecialTypes[0]: type must not be nil`},
-				{"duplicate special type", func(c *Config[string]) {
-					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testCustom]()}, {Type: reflect.TypeFor[testCustom]()}}
-				}, `SpecialTypes[1]: duplicate type apispec.testCustom`},
-				{"source mapping names another type", special(func(s *SpecialType) { s.TSType = "unknown" }), `SpecialTypes[0]: source mapping must name its Go type`},
-				{"validator without TypeScript validation", special(func(s *SpecialType) { s.TSValidator = "check" }), `SpecialTypes[0]: TSValidator requires TypeScript source, a valid name, and TSValidate`},
-				{"schema is not an object", special(func(s *SpecialType) { s.JSONSchema = `[]` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
-				{"schema is null", special(func(s *SpecialType) { s.JSONSchema = `null` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
-				{"schema repeats a member", special(func(s *SpecialType) { s.JSONSchema = `{"type": "string", "type": "number"}` }), `SpecialTypes[0]: JSONSchema must be a JSON object`},
-				{"nil dependency", special(func(s *SpecialType) { s.Dependencies = []reflect.Type{nil} }), `SpecialTypes[0]: Dependencies[0] must not be nil`},
-				{"apidto.Time", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[apidto.Time]()}} }, `SpecialTypes[0]: apidto.Time is built in`},
+				{"nil source type", func(c *Config[string]) { c.ClientSources = []ClientSource{{}} }, `ClientSources[0]: type must not be nil`},
+				{"duplicate source type", func(c *Config[string]) {
+					c.ClientSources = []ClientSource{{Type: reflect.TypeFor[testCustom](), TSSource: "export type testCustom = string"}, {Type: reflect.TypeFor[testCustom]()}}
+				}, `ClientSources[1]: duplicate type apispec.testCustom`},
+				{"unnamed source", source(func(s *ClientSource) { s.Type = reflect.TypeFor[[]string]() }), `ClientSources[0]: source requires a named Go type`},
+				{"validator without TypeScript validation", source(func(s *ClientSource) { s.TSValidator = "check" }), `ClientSources[0]: TSValidator requires TypeScript source, a valid name, and TSValidate`},
+				{"schema is not an object", func(c *Config[string]) {
+					c.JSONValues = []JSONValue{{Type: reflect.TypeFor[testCustom](), JSONSchema: `[]`}}
+				}, `JSONValues[0]: JSONSchema must be a JSON object`},
+				{"schema is null", func(c *Config[string]) {
+					c.JSONValues = []JSONValue{{Type: reflect.TypeFor[testCustom](), JSONSchema: `null`}}
+				}, `JSONValues[0]: JSONSchema must be a JSON object`},
+				{"schema repeats a member", func(c *Config[string]) {
+					c.JSONValues = []JSONValue{{Type: reflect.TypeFor[testCustom](), JSONSchema: `{"type": "string", "type": "number"}`}}
+				}, `JSONValues[0]: JSONSchema must be a JSON object`},
+				{"nil dependency", source(func(s *ClientSource) { s.Dependencies = []reflect.Type{nil} }), `ClientSources[0]: source.Dependencies[0] must not be nil`},
+				{"apidto.Time", func(c *Config[string]) { c.ClientSources = []ClientSource{{Type: reflect.TypeFor[apidto.Time]()}} }, `ClientSources[0]: apidto.Time is built in`},
 				{"invalid scope name", func(c *Config[string]) { c.ClientScopes = []ClientScope{{Name: "bad-name"}} }, `ClientScopes[0]: invalid name "bad-name"`},
 				{"duplicate scope", func(c *Config[string]) {
 					scope := ClientScope{Name: "ws", PathPrefix: "/ws/{id}", Parameter: "id"}
@@ -220,8 +222,7 @@ func TestStorage(t *testing.T) {
 		t.Parallel()
 		t.Run("valid", func(t *testing.T) {
 			t.Parallel()
-			// Storage ignores the SDK fields of a shared entry.
-			s := Storage{Format: TOML, Types: []reflect.Type{reflect.TypeFor[testResponse]()}, SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testCustom](), TSType: "string", JSONSchema: `{"type": "string"}`}}}
+			s := Storage{Format: TOML, Types: []reflect.Type{reflect.TypeFor[testResponse]()}, Schemas: []TypeSchema{{Type: reflect.TypeFor[testCustom](), JSONSchema: `{"type": "string"}`}}}
 			if err := s.Validate(); err != nil {
 				t.Fatal(err)
 			}
@@ -234,18 +235,17 @@ func TestStorage(t *testing.T) {
 				want   string
 			}{
 				{"unsupported format", func(s *Storage) { s.Format = "YAML" }, `unsupported format "YAML"; want JSON or TOML`},
-				{"duplicate storage schema", func(s *Storage) { s.Schemas = []TypeSchema{{Type: s.SpecialTypes[0].Type, JSONSchema: "{}"}} }, "storage.Schemas[0]: duplicate type apispec.testCustom"},
-				{"nil special type", func(s *Storage) { s.SpecialTypes = []SpecialType{{}} }, "SpecialTypes[0]: type must not be nil"},
-				{"duplicate special type", func(s *Storage) { s.SpecialTypes = append(s.SpecialTypes, s.SpecialTypes[0]) }, "SpecialTypes[1]: duplicate type apispec.testCustom"},
-				{"special type without schema", func(s *Storage) { s.SpecialTypes[0].JSONSchema = "" }, "SpecialTypes[0]: JSONSchema of apispec.testCustom must be a JSON object"},
-				{"apidto.Duration", func(s *Storage) { s.SpecialTypes[0].Type = reflect.TypeFor[apidto.Duration]() }, "SpecialTypes[0]: apidto.Duration is built in"},
+				{"nil schema type", func(s *Storage) { s.Schemas = []TypeSchema{{}} }, "storage.Schemas[0]: type must not be nil"},
+				{"duplicate schema type", func(s *Storage) { s.Schemas = append(s.Schemas, s.Schemas[0]) }, "storage.Schemas[1]: duplicate type apispec.testCustom"},
+				{"missing schema", func(s *Storage) { s.Schemas[0].JSONSchema = "" }, "storage.Schemas[0]: JSONSchema of apispec.testCustom must be a JSON object"},
+				{"apidto.Duration", func(s *Storage) { s.Schemas[0].Type = reflect.TypeFor[apidto.Duration]() }, "storage.Schemas[0]: apidto.Duration is built in"},
 				{"no types", func(s *Storage) { s.Types = nil }, "at least one storage type is required"},
 				{"unnamed type", func(s *Storage) { s.Types = []reflect.Type{reflect.TypeFor[[]string]()} }, "types[0]: storage type []string must be named"},
 				{"duplicate type", func(s *Storage) { s.Types = append(s.Types, s.Types[0]) }, "types[1]: duplicate type apispec.testResponse"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
-					s := Storage{Format: JSON, Types: []reflect.Type{reflect.TypeFor[testResponse]()}, SpecialTypes: []SpecialType{{Type: reflect.TypeFor[testCustom](), JSONSchema: `{"type": "string"}`}}}
+					s := Storage{Format: JSON, Types: []reflect.Type{reflect.TypeFor[testResponse]()}, Schemas: []TypeSchema{{Type: reflect.TypeFor[testCustom](), JSONSchema: `{"type": "string"}`}}}
 					tc.change(&s)
 					if err := s.Validate(); err == nil || err.Error() != tc.want {
 						t.Fatalf("Validate() = %v; want %q", err, tc.want)

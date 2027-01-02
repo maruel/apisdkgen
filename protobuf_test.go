@@ -239,14 +239,14 @@ func TestProtobufSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		root    reflect.Type
-		mapping apispec.SpecialType
+		mapping apispec.JSONValue
 	}{
-		{"custom time array schema", reflect.TypeFor[timeline](), apispec.SpecialType{
-			Type: reflect.TypeFor[[]apidto.Time](), TSType: "number[]", DocType: "number[]",
+		{"custom time array schema", reflect.TypeFor[timeline](), apispec.JSONValue{
+			Type:       reflect.TypeFor[[]apidto.Time](),
 			JSONSchema: `{"type":"array","items":{"type":"number"}}`,
 		}},
-		{"custom numeric ID schema", reflect.TypeFor[numeric](), apispec.SpecialType{
-			Type: reflect.TypeFor[numericID](), TSType: "number", DocType: "number",
+		{"custom numeric ID schema", reflect.TypeFor[numeric](), apispec.JSONValue{
+			Type:       reflect.TypeFor[numericID](),
 			JSONSchema: `{"type":"number"}`,
 		}},
 	} {
@@ -254,7 +254,7 @@ func TestProtobufSchema(t *testing.T) {
 			t.Parallel()
 			api := testAPI(t, apispec.Config[string]{
 				ProtobufRoots: []reflect.Type{tc.root},
-				SpecialTypes:  []apispec.SpecialType{tc.mapping},
+				JSONValues:    []apispec.JSONValue{tc.mapping},
 			})
 			if err := api.Generate(); err == nil || !strings.Contains(err.Error(), "unsupported protobuf mapping") {
 				t.Fatalf("Generate() = %v, want unsupported protobuf mapping", err)

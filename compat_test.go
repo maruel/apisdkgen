@@ -263,7 +263,7 @@ func TestAPISurface(t *testing.T) {
 	}
 	strList := obj{"type": "array", "items": str}
 	nullList := obj{"type": []any{"array", "null"}, "items": str}
-	// opaque is unconstrained, as an unmapped SpecialTypes entry renders.
+	// opaque is unconstrained, as an opaque JSON value renders.
 	opaque := obj{"description": "ISOTimestamp"}
 	num := obj{"type": "number"}
 	index := obj{"type": "integer", "minimum": 0, "maximum": 4294967295}

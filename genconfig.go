@@ -52,54 +52,44 @@ func checkMapKey(t reflect.Type) error {
 	return nil
 }
 
-// apidtoTimeTypes maps the apidto time types in every SDK and stops the type
-// walks of SDKs and storage at them; [docRegistry.schema] describes them.
-// TypeScript converts each Time in the validators, Kotlin
-// with the serializers of Types.kt, and Swift in the coding methods of each
-// struct and in the strategies of the client coders.
-//
-// Immutable.
-var apidtoTimeTypes = []apispec.SpecialType{
-	{Type: apidtoTimeType, TSType: "Date", KTType: "Instant", SwiftType: "Date", DocType: "time (seconds)", TSValidate: "asTime(%[1]s, %[2]q)"},
-	{Type: apidtoDurationType, TSType: "number /* seconds */", KTType: "Duration", SwiftType: "TimeInterval", DocType: "duration (seconds)", TSValidate: "asNumber(%[1]s, %[2]q)"},
+// sdkMapping describes the client representation of a single wire value.
+type sdkMapping struct {
+	TSType, KTType, SwiftType string
+	DocType, JSONSchema       string
+	TSValidate                string
+	HasSource                 bool
+	Opaque                    bool
 }
 
-// jsonValueTypes maps the Go types that hold any JSON value, null included, in
-// every SDK whose SpecialTypes does not map them: any and jsontext.Value,
-// which json.RawMessage aliases. A map[string]any is an object of them.
-//
-// Immutable.
-var jsonValueTypes = []apispec.SpecialType{
-	{Type: reflect.TypeFor[any](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"},
-	{Type: reflect.TypeFor[jsontext.Value](), TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: "JSONValue", TSValidate: "%[1]s"},
+func stringType(schema string) *sdkMapping {
+	return &sdkMapping{TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", TSValidate: "asString(%[1]s, %[2]q)", JSONSchema: schema}
 }
 
-// withDefaults returns specials followed by each entry of defaults whose type
-// specials does not map.
-func withDefaults(specials, defaults []apispec.SpecialType) []apispec.SpecialType {
-	out := slices.Clone(specials)
-	for i := range defaults {
-		if !hasSpecial(specials, defaults[i].Type) {
-			out = append(out, defaults[i])
+func jsonValueType(doc, schema string) *sdkMapping {
+	return &sdkMapping{TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: cmp.Or(doc, "JSONValue"), TSValidate: "%[1]s", JSONSchema: schema, Opaque: true}
+}
+
+// declaredType returns only explicit mappings. Inferred text codecs have
+// different protobuf and zero-value checks.
+func declaredType[C ~string](c *apispec.Config[C], t reflect.Type) *sdkMapping {
+	for _, m := range c.StringTypes {
+		if m.Type == t {
+			return stringType(m.JSONSchema)
 		}
 	}
-	return out
-}
-
-func clientMappings[C ~string](c *apispec.Config[C]) []apispec.SpecialType {
-	out := slices.Clone(c.SpecialTypes)
-	for _, m := range c.StringTypes {
-		out = append(out, apispec.SpecialType{Type: m.Type, TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", TSValidate: "asString(%[1]s, %[2]q)", JSONSchema: m.JSONSchema})
-	}
 	for _, m := range c.JSONValues {
-		out = append(out, apispec.SpecialType{Type: m.Type, TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: cmp.Or(m.DocType, "JSONValue"), TSValidate: "%[1]s", JSONSchema: m.JSONSchema})
+		if m.Type == t {
+			return jsonValueType(m.DocType, m.JSONSchema)
+		}
 	}
 	for i := range c.ClientSources {
 		m := &c.ClientSources[i]
-		name := m.Type.Name()
-		out = append(out, apispec.SpecialType{Type: m.Type, TSType: name, KTType: name, SwiftType: name, DocType: name, TSSource: m.TSSource, KotlinSource: m.KotlinSource, SwiftSource: m.SwiftSource, Dependencies: m.Dependencies, TSValidate: m.TSValidate, TSValidator: m.TSValidator, KotlinSymbols: m.KotlinSymbols, SwiftSymbols: m.SwiftSymbols})
+		if m.Type == t {
+			name := t.Name()
+			return &sdkMapping{TSType: name, KTType: name, SwiftType: name, DocType: name, TSValidate: m.TSValidate, HasSource: true}
+		}
 	}
-	return slices.Concat(withDefaults(out, jsonValueTypes), apidtoTimeTypes)
+	return nil
 }
 
 // textScalar identifies candidates for SDK string mapping. sdkStringZero
@@ -143,15 +133,21 @@ func sdkStringZero(t reflect.Type) (string, error) {
 	return s, nil
 }
 
-// lookupSpecial returns the configured mapping or the scalar's SDK defaults.
-func lookupSpecial[C ~string](c *apispec.Config[C], t reflect.Type) *apispec.SpecialType {
-	for i := range c.SpecialTypes {
-		if c.SpecialTypes[i].Type == t {
-			return &c.SpecialTypes[i]
-		}
+// sdkMappingOf resolves explicit SDK declarations before inferred codecs.
+func sdkMappingOf[C ~string](c *apispec.Config[C], t reflect.Type) *sdkMapping {
+	if m := declaredType(c, t); m != nil {
+		return m
+	}
+	switch t {
+	case apidtoTimeType:
+		return &sdkMapping{TSType: "Date", KTType: "Instant", SwiftType: "Date", DocType: "time (seconds)", TSValidate: "asTime(%[1]s, %[2]q)"}
+	case apidtoDurationType:
+		return &sdkMapping{TSType: "number /* seconds */", KTType: "Duration", SwiftType: "TimeInterval", DocType: "duration (seconds)", TSValidate: "asNumber(%[1]s, %[2]q)"}
+	case reflect.TypeFor[any](), reflect.TypeFor[jsontext.Value]():
+		return jsonValueType("", "")
 	}
 	if textScalar(t) {
-		return &apispec.SpecialType{Type: t, TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", TSValidate: "asString(%[1]s, %[2]q)"}
+		return stringType("")
 	}
 	return nil
 }
@@ -208,7 +204,7 @@ const (
 
 // walkSDKTypes returns SDK named types once in deterministic dependency order.
 // Acyclic dependencies precede their users; cycle edges stop at active nodes.
-// JSON-selected fields and configured special types define the emitted graph.
+// JSON-selected fields and explicit SDK declarations define the emitted graph.
 func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]reflect.Type, error) {
 	state := map[reflect.Type]sdkVisitState{}
 	var order []reflect.Type
@@ -220,7 +216,7 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 				return nil
 			}
 			if (t.Kind() == reflect.Slice || t.Kind() == reflect.Map) && !isSDKPkg(c, t.PkgPath()) {
-				return fmt.Errorf("recursive container %s must belong to an SDK package or have a SpecialType mapping", t)
+				return fmt.Errorf("recursive container %s must belong to an SDK package or have an explicit mapping", t)
 			}
 			if t.Kind() == reflect.Pointer {
 				return fmt.Errorf("recursive pointer type %s is unsupported", t)
@@ -237,19 +233,19 @@ func walkSDKTypes[C ~string](c *apispec.Config[C], seeds []reflect.Type) ([]refl
 		case durationType:
 			return errors.New("time.Duration has no SDK form; use apidto.Duration")
 		}
-		if textScalar(t) && !hasSpecial(c.SpecialTypes, t) {
+		if textScalar(t) && declaredType(c, t) == nil {
 			if _, err := sdkStringZero(t); err != nil {
-				return fmt.Errorf("%w; configure SpecialTypes for a different SDK mapping", err)
+				return fmt.Errorf("%w; declare the wire representation for a different SDK mapping", err)
 			}
 		}
-		if t.Kind() != reflect.Pointer && lookupSpecial(c, t) == nil && jsonMarshals(t) {
-			return fmt.Errorf("%s has a custom JSON or text marshaler; configure SpecialTypes", t)
+		if t.Kind() != reflect.Pointer && sdkMappingOf(c, t) == nil && jsonMarshals(t) {
+			return fmt.Errorf("%s has a custom JSON or text marshaler; declare the wire representation", t)
 		}
 		if t.Kind() == reflect.Pointer {
 			if err := walk(t.Elem()); err != nil {
 				return err
 			}
-		} else if lookupSpecial(c, t) == nil {
+		} else if sdkMappingOf(c, t) == nil {
 			switch t.Kind() {
 			case reflect.Struct:
 				if !isSDKPkg(c, t.PkgPath()) {
@@ -319,8 +315,7 @@ type customSymbolsTarget struct {
 type sdkTypeValidator[C ~string] struct {
 	d   *docRegistry[C]
 	out *outputPaths
-	// types holds the reachable SDK types and the special types with custom
-	// source.
+	// types holds the reachable SDK types and types supplied by client sources.
 	types []reflect.Type
 }
 
@@ -351,21 +346,18 @@ func newSDKTypeValidator[C ~string](d *docRegistry[C], out *outputPaths) (*sdkTy
 		return nil, err
 	}
 	for _, t := range types {
-		if t.Kind() == reflect.Struct && lookupSpecial(d.cfg, t) == nil {
+		if t.Kind() == reflect.Struct && sdkMappingOf(d.cfg, t) == nil {
 			if _, err := d.schemaFields(t); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for i := range d.cfg.SpecialTypes {
-		special := &d.cfg.SpecialTypes[i]
-		if special.TSSource == "" && special.KotlinSource == "" && special.SwiftSource == "" {
-			continue
+	for i := range d.cfg.ClientSources {
+		mapping := &d.cfg.ClientSources[i]
+		if (out.TypeScriptDir != "" && mapping.TSSource == "") || (out.KotlinDir != "" && mapping.KotlinSource == "") || (out.SwiftDir != "" && mapping.SwiftSource == "") {
+			return nil, fmt.Errorf("custom source for %s is missing for a selected target", mapping.Type)
 		}
-		if (out.TypeScriptDir != "" && special.TSSource == "") || (out.KotlinDir != "" && special.KotlinSource == "") || (out.SwiftDir != "" && special.SwiftSource == "") {
-			return nil, fmt.Errorf("custom source for %s is missing for a selected target", special.Type)
-		}
-		types = append(types, special.Type)
+		types = append(types, mapping.Type)
 	}
 	return &sdkTypeValidator[C]{d: d, out: out, types: types}, nil
 }
@@ -382,8 +374,8 @@ func (v *sdkTypeValidator[C]) names() error {
 	names := map[string]reflect.Type{}
 	for _, t := range v.types {
 		_, alias := aliasNames[typeName(t)]
-		special := lookupSpecial(v.d.cfg, t)
-		hasSource := special != nil && (special.TSSource != "" || special.KotlinSource != "" || special.SwiftSource != "")
+		mapping := sdkMappingOf(v.d.cfg, t)
+		hasSource := mapping != nil && mapping.HasSource
 		if t.Kind() != reflect.Struct && t.Kind() != reflect.Slice && t.Kind() != reflect.Map && !alias && !hasSource {
 			continue
 		}
@@ -489,8 +481,8 @@ func (v *sdkTypeValidator[C]) names() error {
 			}
 		}
 		for _, t := range needed {
-			special := lookupSpecial(v.d.cfg, t)
-			if t.Kind() != reflect.Struct && (special == nil || special.TSSource == "") {
+			mapping := sdkMappingOf(v.d.cfg, t)
+			if t.Kind() != reflect.Struct && (mapping == nil || !mapping.HasSource) {
 				if _, ok := aliasNames[typeName(t)]; !ok {
 					continue
 				}
@@ -502,9 +494,9 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 	}
 	validators := map[string]struct{}{}
-	for i := range v.d.cfg.SpecialTypes {
-		special := &v.d.cfg.SpecialTypes[i]
-		name := special.TSValidator
+	for i := range v.d.cfg.ClientSources {
+		mapping := &v.d.cfg.ClientSources[i]
+		name := mapping.TSValidator
 		if v.out.TypeScriptDir == "" || name == "" {
 			continue
 		}
@@ -524,12 +516,12 @@ func (v *sdkTypeValidator[C]) names() error {
 		}
 		validators[name] = struct{}{}
 	}
-	// A response of a SpecialTypes entry validates with validate<Name>, which
+	// A response of an explicit mapping validates with validate<Name>, which
 	// a type of the same name would also declare.
 	if v.out.TypeScriptDir != "" {
 		roots := map[string]reflect.Type{}
 		for _, t := range validatedRootTypes(v.d.cfg) {
-			if lookupSpecial(v.d.cfg, t) == nil {
+			if sdkMappingOf(v.d.cfg, t) == nil {
 				continue
 			}
 			name := "validate" + typeName(t)
@@ -582,11 +574,11 @@ func (v *sdkTypeValidator[C]) names() error {
 		ktReserved["ErrorCodes"] = struct{}{}
 		swReserved["ErrorCodes"] = struct{}{}
 	}
-	for i := range v.d.cfg.SpecialTypes {
-		special := &v.d.cfg.SpecialTypes[i]
+	for i := range v.d.cfg.ClientSources {
+		mapping := &v.d.cfg.ClientSources[i]
 		for _, target := range []customSymbolsTarget{
-			{"Kotlin", v.out.KotlinDir != "", special.KotlinSymbols, ktReserved},
-			{"Swift", v.out.SwiftDir != "", special.SwiftSymbols, swReserved},
+			{"Kotlin", v.out.KotlinDir != "", mapping.KotlinSymbols, ktReserved},
+			{"Swift", v.out.SwiftDir != "", mapping.SwiftSymbols, swReserved},
 		} {
 			if !target.enabled {
 				continue
@@ -657,7 +649,7 @@ func (v *sdkTypeValidator[C]) cycles() error {
 		state := map[reflect.Type]sdkVisitState{}
 		var aliasesWalk func(reflect.Type) error
 		aliasesWalk = func(t reflect.Type) error {
-			if lookupSpecial(v.d.cfg, t) != nil || t.Kind() == reflect.Struct {
+			if sdkMappingOf(v.d.cfg, t) != nil || t.Kind() == reflect.Struct {
 				return nil
 			}
 			if state[t] == sdkVisitActive {
@@ -698,7 +690,7 @@ func (v *sdkTypeValidator[C]) cycles() error {
 			if t.Kind() == reflect.Pointer {
 				return inline(t.Elem())
 			}
-			if t.Kind() != reflect.Struct || !isSDKPkg(v.d.cfg, t.PkgPath()) || lookupSpecial(v.d.cfg, t) != nil {
+			if t.Kind() != reflect.Struct || !isSDKPkg(v.d.cfg, t.PkgPath()) || sdkMappingOf(v.d.cfg, t) != nil {
 				return nil
 			}
 			if state[t] == sdkVisitActive {
@@ -788,24 +780,24 @@ func queryOnlyTypes[C ~string](c *apispec.Config[C], all []reflect.Type) (map[re
 }
 
 // appendConfigSeeds appends the ExtraSeeds, the default error model, and the
-// SpecialTypes dependencies of c to seeds.
+// ClientSources dependencies of c to seeds.
 func appendConfigSeeds[C ~string](c *apispec.Config[C], seeds []reflect.Type) []reflect.Type {
 	seeds = append(seeds, c.ExtraSeeds...)
 	if c.DefaultErrorModel() {
 		seeds = append(seeds, reflect.TypeFor[apidto.ErrorResponse[C]]())
 	}
-	for i := range c.SpecialTypes {
-		special := &c.SpecialTypes[i]
-		seeds = append(seeds, special.Dependencies...)
+	for i := range c.ClientSources {
+		mapping := &c.ClientSources[i]
+		seeds = append(seeds, mapping.Dependencies...)
 	}
 	return seeds
 }
 
-// tsPrimitiveValidator returns the validator expression for a primitive/special type.
-// For special types with a tsValidate template, it formats the expression using
+// tsPrimitiveValidator returns the validator expression for a primitive or mapped type.
+// For mappings with a TSValidate template, it formats the expression using
 // pathExpr and pathLit. Otherwise it falls back to kind-based validation.
 func tsPrimitiveValidator[C ~string](c *apispec.Config[C], t reflect.Type, pathExpr, pathLit string) (string, error) {
-	if m := lookupSpecial(c, t); m != nil && m.TSValidate != "" {
+	if m := sdkMappingOf(c, t); m != nil && m.TSValidate != "" {
 		return fmt.Sprintf(m.TSValidate, pathExpr, pathLit), nil
 	}
 	switch t.Kind() {
@@ -836,8 +828,8 @@ func goTypeToDocValue[C ~string](c *apispec.Config[C], t reflect.Type, nullable 
 		}
 		return inner, nil
 	}
-	if m := lookupSpecial(c, t); m != nil {
-		if nullable && admitsNull(m) {
+	if m := sdkMappingOf(c, t); m != nil {
+		if nullable && m.Opaque {
 			return m.DocType + " | null", nil
 		}
 		return m.DocType, nil

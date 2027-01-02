@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,7 +33,7 @@ type StorageSchema struct {
 // that declares the types' documentation and string enum constants; a type
 // declared elsewhere is described without them. The caller must not mutate
 // spec after construction.
-func NewStorageSchema(path string, spec apispec.Storage) StorageSchema { //nolint:gocritic // Keep the value API during the storage schema migration.
+func NewStorageSchema(path string, spec apispec.Storage) StorageSchema {
 	return StorageSchema{path: filepath.Clean(path), spec: spec}
 }
 
@@ -153,7 +154,7 @@ func (s *StorageSchema) prepare() (string, error) {
 // with a root schema per Types entry, and how the release comparison treats
 // that change.
 func (s *StorageSchema) render() (string, []timeUse, error) {
-	types, specials, times, err := s.walkTypes()
+	types, schemas, times, err := s.walkTypes()
 	if err != nil {
 		return "", nil, err
 	}
@@ -161,12 +162,13 @@ func (s *StorageSchema) render() (string, []timeUse, error) {
 	for _, t := range types {
 		pkgs = append(pkgs, t.PkgPath())
 	}
-	cfg := &apispec.Config[string]{SDKPackagePaths: pkgs, SpecialTypes: specials}
+	cfg := &apispec.Config[string]{SDKPackagePaths: pkgs}
 	docs, err := loadDocsInDir(filepath.Dir(s.path), cfg, types)
 	if err != nil {
 		return "", nil, fmt.Errorf("loading docs: %w", err)
 	}
 	docs.storage = s.spec.Format
+	docs.storageSchemas = schemas
 	defs, err := docs.definitions(types)
 	if err != nil {
 		return "", nil, err
@@ -274,27 +276,26 @@ func (s *StorageSchema) checkTimes(times []timeUse, old *apiSurface) error {
 //
 // time.Time remains for the storage versions released with it; apidto.Time
 // replaces it.
-var jsonBuiltins = []apispec.SpecialType{
-	{Type: timeType, JSONSchema: `{"type":"string","format":"date-time"}`},
-	{Type: reflect.TypeFor[jsontext.Value](), JSONSchema: `{}`},
+var jsonBuiltins = map[reflect.Type]string{
+	timeType:                          `{"type":"string","format":"date-time"}`,
+	reflect.TypeFor[jsontext.Value](): `{}`,
 }
 
 // walkTypes returns each named type that the spec's format reads from its
 // roots, the explicit schemas, and each use of time.Time. The explicit
-// schemas are the SpecialTypes entries and, for JSON, the built-in schemas
+// schemas are the Schemas entries and, for JSON, the built-in schemas
 // they do not replace. The walk stops at each explicit schema. Any other type
 // whose custom codec the format would call, an interface, and an anonymous
 // struct need one.
-func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []timeUse, error) {
+func (s *StorageSchema) walkTypes() ([]reflect.Type, map[reflect.Type]string, []timeUse, error) {
 	spec := &s.spec
-	specials := slices.Clone(spec.SpecialTypes)
-	for _, m := range spec.Schemas {
-		specials = append(specials, apispec.SpecialType{Type: m.Type, JSONSchema: m.JSONSchema})
-	}
+	schemas := map[reflect.Type]string{}
 	if spec.Format == apispec.JSON {
-		specials = withDefaults(specials, jsonBuiltins)
+		maps.Copy(schemas, jsonBuiltins)
 	}
-	specials = slices.Concat(specials, apidtoTimeTypes)
+	for _, m := range spec.Schemas {
+		schemas[m.Type] = m.JSONSchema
+	}
 	seen := map[reflect.Type]struct{}{}
 	names := map[string]reflect.Type{}
 	var order []reflect.Type
@@ -318,21 +319,21 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 		if t == durationType {
 			return errors.New("time.Duration has no storage form; store apidto.Duration")
 		}
-		if hasSpecial(specials, t) {
+		if t == apidtoTimeType || t == apidtoDurationType || schemas[t] != "" {
 			return nil
 		}
 		if customCodec(spec.Format, t) {
-			return fmt.Errorf("%s has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes", t)
+			return fmt.Errorf("%s has a custom marshaler or unmarshaler; give it a JSONSchema in Schemas", t)
 		}
 		if spec.Format == apispec.TOML && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
-			return fmt.Errorf("byte slice %s has no TOML form; give it a JSONSchema in SpecialTypes", t)
+			return fmt.Errorf("byte slice %s has no TOML form; give it a JSONSchema in Schemas", t)
 		}
 		switch t.Kind() {
 		case reflect.Interface:
-			return fmt.Errorf("interface type %s needs a JSONSchema in SpecialTypes", t)
+			return fmt.Errorf("interface type %s needs a JSONSchema in Schemas", t)
 		case reflect.Struct:
 			if t.Name() == "" {
-				return fmt.Errorf("anonymous struct %s needs a named type or a JSONSchema in SpecialTypes", t)
+				return fmt.Errorf("anonymous struct %s needs a named type or a JSONSchema in Schemas", t)
 			}
 			fields, err := storageFields(spec.Format, t)
 			if err != nil {
@@ -371,14 +372,14 @@ func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []ti
 		return nil
 	}
 	for i, t := range spec.Types {
-		if hasSpecial(specials, t) {
+		if t == apidtoTimeType || t == apidtoDurationType || schemas[t] != "" {
 			return nil, nil, nil, fmt.Errorf("types[%d]: %s has its own schema; list the types that hold it", i, t)
 		}
 		if err := walk(t, timeUse{}); err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	return order, specials, times, nil
+	return order, schemas, times, nil
 }
 
 // timeUse locates a time.Time in a storage schema: a definition and, when
@@ -402,11 +403,6 @@ var (
 	// would store nanoseconds.
 	durationType = reflect.TypeFor[time.Duration]()
 )
-
-// hasSpecial reports whether specials holds an entry for t.
-func hasSpecial(specials []apispec.SpecialType, t reflect.Type) bool {
-	return slices.ContainsFunc(specials, func(e apispec.SpecialType) bool { return e.Type == t })
-}
 
 // customCodec reports whether format encodes or decodes t, or a pointer to t,
 // with its own methods: for JSON, the methods that encoding/json/v2 calls;
@@ -434,7 +430,7 @@ func implementsAny(t reflect.Type, ifaces ...reflect.Type) bool {
 // t or *t, receives the null. A built-in is decoded natively instead.
 func decodesOwnNull(t reflect.Type) bool {
 	p := reflect.PointerTo(t)
-	return !hasSpecial(jsonBuiltins, t) && (p.Implements(reflect.TypeFor[json.Unmarshaler]()) || p.Implements(reflect.TypeFor[json.UnmarshalerFrom]()))
+	return jsonBuiltins[t] == "" && (p.Implements(reflect.TypeFor[json.Unmarshaler]()) || p.Implements(reflect.TypeFor[json.UnmarshalerFrom]()))
 }
 
 // storageFields returns the fields of struct t that format reads.
@@ -509,7 +505,7 @@ func jsonFields(t reflect.Type) ([]jsonField, error) {
 			}
 			for _, o := range opts {
 				if o == "string" || strings.HasPrefix(o, "format:") {
-					return nil, fmt.Errorf("%s.%s: json option %s is not supported; use an explicit wire field or a SpecialTypes entry", e.typ, sf.Name, o)
+					return nil, fmt.Errorf("%s.%s: json option %s is not supported; use an explicit wire field or an explicit mapping", e.typ, sf.Name, o)
 				}
 			}
 			f := jsonFieldCandidate{jsonField{field: sf, owner: e.typ, index: index, name: cmp.Or(name, sf.Name), omitEmpty: slices.Contains(opts, "omitempty"), omitZero: slices.Contains(opts, "omitzero")}, name != ""}

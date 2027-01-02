@@ -18,7 +18,7 @@ Generated from first-line comments by `scripts/update_agents_file_index.py`. Do 
 - `apidto/negotiation_test.go`: HTTP fixtures for independent request and success response media type negotiation.
 - `apisdkgen.go`: Generator entry point: Generate, Verify, TypeScript/Kotlin/Swift SDKs, OpenAPI, release compatibility checks
 - `apisdkgen_test.go`: Tests for package generation, validation, verification, and release compatibility.
-- `apispec/apispec.go`: Spec types: Config, Route, SSEEvent, error codes, SpecialType, Storage, encoding/json/v2 field rules
+- `apispec/apispec.go`: Spec types: Config, Route, SSEEvent, error codes, ClientSource, Storage, encoding/json/v2 field rules
 - `apispec/apispec_test.go`: Tests for API and storage specification validation.
 - `compat.go`: API and storage schema comparison with the release in the previous Git tag.
 - `compat_test.go`: Tests for OpenAPI compatibility rules and the previous-tag baseline.

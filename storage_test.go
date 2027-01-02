@@ -176,8 +176,8 @@ const (
 
 func TestStorageSchema(t *testing.T) {
 	t.Parallel()
-	timeSchema := apispec.SpecialType{Type: reflect.TypeFor[testStoredTime](), JSONSchema: `{"type": "integer", "minimum": 0}`}
-	codeSchema := apispec.SpecialType{Type: reflect.TypeFor[testStoredCode](), JSONSchema: `{"type": "string", "pattern": "^-?[0-9]+$"}`}
+	timeSchema := apispec.TypeSchema{Type: reflect.TypeFor[testStoredTime](), JSONSchema: `{"type": "integer", "minimum": 0}`}
+	codeSchema := apispec.TypeSchema{Type: reflect.TypeFor[testStoredCode](), JSONSchema: `{"type": "string", "pattern": "^-?[0-9]+$"}`}
 	asJSON := func(types ...reflect.Type) apispec.Storage {
 		return apispec.Storage{Format: apispec.JSON, Types: types}
 	}
@@ -197,7 +197,7 @@ func TestStorageSchema(t *testing.T) {
 			t.Run("JSON", func(t *testing.T) {
 				t.Parallel()
 				spec := asJSON(reflect.TypeFor[testStoredRow]())
-				spec.SpecialTypes = []apispec.SpecialType{timeSchema, codeSchema, {Type: reflect.TypeFor[any](), JSONSchema: `{}`}, {Type: reflect.TypeFor[testStoredValue](), JSONSchema: `{"type": "string"}`}}
+				spec.Schemas = []apispec.TypeSchema{timeSchema, codeSchema, {Type: reflect.TypeFor[any](), JSONSchema: `{}`}, {Type: reflect.TypeFor[testStoredValue](), JSONSchema: `{"type": "string"}`}}
 				row := testStoredRow{
 					testStoredBase: testStoredBase{ID: 1, Kind: "shadowed", Rev: 2},
 					TestStoredMeta: &TestStoredMeta{Name: "shadowed", Class: "i", Rev: 3, Owner: "j"},
@@ -307,23 +307,23 @@ func TestStorageSchema(t *testing.T) {
 			}{
 				{"invalid specification", apispec.Storage{Format: apispec.JSON}, "invalid storage specification: at least one storage type is required"},
 				{"marshaler without schema", asJSON(reflect.TypeFor[testStoredRow]()),
-					"testStoredRow.At: apisdkgen.testStoredTime has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes"},
+					"testStoredRow.At: apisdkgen.testStoredTime has a custom marshaler or unmarshaler; give it a JSONSchema in Schemas"},
 				{"unmarshaler without schema", asJSON(reflect.TypeFor[testStoredRecord]()),
-					"apisdkgen.testStoredRecord has a custom marshaler or unmarshaler; give it a JSONSchema in SpecialTypes"},
-				{"root with its own schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredCode]()}, SpecialTypes: []apispec.SpecialType{codeSchema}},
+					"apisdkgen.testStoredRecord has a custom marshaler or unmarshaler; give it a JSONSchema in Schemas"},
+				{"root with its own schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredCode]()}, Schemas: []apispec.TypeSchema{codeSchema}},
 					"types[0]: apisdkgen.testStoredCode has its own schema; list the types that hold it"},
 				{"string option", asJSON(func() reflect.Type {
 					type T struct {
 						N int64 `json:"n,string"`
 					}
 					return reflect.TypeFor[T]()
-				}()), "apisdkgen.T.N: json option string is not supported; use an explicit wire field or a SpecialTypes entry"},
+				}()), "apisdkgen.T.N: json option string is not supported; use an explicit wire field or an explicit mapping"},
 				{"format option", asJSON(func() reflect.Type {
 					type T struct {
 						B []byte `json:"b,format:hex"`
 					}
 					return reflect.TypeFor[T]()
-				}()), "apisdkgen.T.B: json option format:hex is not supported; use an explicit wire field or a SpecialTypes entry"},
+				}()), "apisdkgen.T.B: json option format:hex is not supported; use an explicit wire field or an explicit mapping"},
 				{"name shared within a struct", asJSON(func() reflect.Type {
 					type T struct {
 						A string `json:"x"`
@@ -351,9 +351,9 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[T]()
 				}()), "apisdkgen.T.Unknown: embedded map[string]interface {} holds unknown members; embed only structs"},
-				{"interface without schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredRow]()}, SpecialTypes: []apispec.SpecialType{timeSchema}},
-					"testStoredRow.Extra: interface type interface {} needs a JSONSchema in SpecialTypes"},
-				{"TOML byte slice", asTOML(reflect.TypeFor[testStoredItemBytes]()), "testStoredItemBytes.Data: byte slice []uint8 has no TOML form; give it a JSONSchema in SpecialTypes"},
+				{"interface without schema", apispec.Storage{Format: apispec.JSON, Types: []reflect.Type{reflect.TypeFor[testStoredRow]()}, Schemas: []apispec.TypeSchema{timeSchema}},
+					"testStoredRow.Extra: interface type interface {} needs a JSONSchema in Schemas"},
+				{"TOML byte slice", asTOML(reflect.TypeFor[testStoredItemBytes]()), "testStoredItemBytes.Data: byte slice []uint8 has no TOML form; give it a JSONSchema in Schemas"},
 				{"time map key", asJSON(func() reflect.Type {
 					type T struct {
 						M map[apidto.Time]int `json:"m"`
@@ -401,7 +401,7 @@ func TestStorageSchema(t *testing.T) {
 		const enumAB = "package v1\ntype E string\nconst (EA E = \"a\"; EB E = \"b\")\n"
 		const enumA = "package v1\ntype E string\nconst EA E = \"a\"\n"
 		withTime := func(s apispec.Storage, schema string) apispec.Storage {
-			s.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[testStoredTime](), JSONSchema: schema}}
+			s.Schemas = []apispec.TypeSchema{{Type: reflect.TypeFor[testStoredTime](), JSONSchema: schema}}
 			return s
 		}
 		// release returns the schema path of a work tree whose tag v1.0.0
@@ -709,7 +709,7 @@ func TestStorageSchema(t *testing.T) {
 					}
 					return reflect.TypeFor[testStoredTimes]()
 				}())}, "testTimes"},
-				{change{name: "TOML field with a SpecialTypes entry", old: asTOML(func() reflect.Type {
+				{change{name: "TOML field with an explicit mapping", old: asTOML(func() reflect.Type {
 					type T struct {
 						A string `toml:"a"`
 					}
@@ -720,7 +720,7 @@ func TestStorageSchema(t *testing.T) {
 						At time.Time `toml:"at"`
 					}
 					s := asTOML(reflect.TypeFor[T]())
-					s.SpecialTypes = []apispec.SpecialType{{Type: reflect.TypeFor[time.Time](), JSONSchema: `{"type": "string"}`}}
+					s.Schemas = []apispec.TypeSchema{{Type: reflect.TypeFor[time.Time](), JSONSchema: `{"type": "string"}`}}
 					return s
 				}()}, "T.at"},
 			} {
@@ -950,7 +950,7 @@ func writeStorageSource(t *testing.T, path, source string) {
 }
 
 // generatePath generates the schema of spec at path.
-func generatePath(t *testing.T, path string, spec apispec.Storage) { //nolint:gocritic // Keep the value API during the storage schema migration.
+func generatePath(t *testing.T, path string, spec apispec.Storage) {
 	s := NewStorageSchema(path, spec)
 	if err := s.Generate(); err != nil {
 		t.Fatal(err)
@@ -959,7 +959,7 @@ func generatePath(t *testing.T, path string, spec apispec.Storage) { //nolint:go
 
 // generateStorage generates the schema of spec at path, compares it with the
 // test's golden, and returns it decoded.
-func generateStorage(t *testing.T, path string, spec apispec.Storage) any { //nolint:gocritic // Keep the value API during the storage schema migration.
+func generateStorage(t *testing.T, path string, spec apispec.Storage) any {
 	generatePath(t, path, spec)
 	data, err := os.ReadFile(path) //nolint:gosec // The path is in the test's temporary directory.
 	if err != nil {
