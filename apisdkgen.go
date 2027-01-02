@@ -863,7 +863,7 @@ func (v *versionSource[C]) render(output *outputPaths, sink *preparedOutput) err
 		return fmt.Errorf("invalid API specification: %w", err)
 	}
 	cfg := v.config
-	cfg.SpecialTypes = slices.Concat(withDefaults(cfg.SpecialTypes, jsonValueTypes), apidtoTimeTypes)
+	cfg.SpecialTypes = clientMappings(&cfg)
 	if err := output.validate(&cfg); err != nil {
 		return fmt.Errorf("invalid API specification: %w", err)
 	}

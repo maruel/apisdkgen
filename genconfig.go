@@ -86,6 +86,22 @@ func withDefaults(specials, defaults []apispec.SpecialType) []apispec.SpecialTyp
 	return out
 }
 
+func clientMappings[C ~string](c *apispec.Config[C]) []apispec.SpecialType {
+	out := slices.Clone(c.SpecialTypes)
+	for _, m := range c.StringTypes {
+		out = append(out, apispec.SpecialType{Type: m.Type, TSType: "string", KTType: "String", SwiftType: "String", DocType: "string", TSValidate: "asString(%[1]s, %[2]q)", JSONSchema: m.JSONSchema})
+	}
+	for _, m := range c.JSONValues {
+		out = append(out, apispec.SpecialType{Type: m.Type, TSType: "unknown", KTType: "JsonElement", SwiftType: "JSONValue", DocType: cmp.Or(m.DocType, "JSONValue"), TSValidate: "%[1]s", JSONSchema: m.JSONSchema})
+	}
+	for i := range c.ClientSources {
+		m := &c.ClientSources[i]
+		name := m.Type.Name()
+		out = append(out, apispec.SpecialType{Type: m.Type, TSType: name, KTType: name, SwiftType: name, DocType: name, TSSource: m.TSSource, KotlinSource: m.KotlinSource, SwiftSource: m.SwiftSource, Dependencies: m.Dependencies, TSValidate: m.TSValidate, TSValidator: m.TSValidator, KotlinSymbols: m.KotlinSymbols, SwiftSymbols: m.SwiftSymbols})
+	}
+	return slices.Concat(withDefaults(out, jsonValueTypes), apidtoTimeTypes)
+}
+
 // textScalar identifies candidates for SDK string mapping. sdkStringZero
 // checks the decoder and JSON representation during type discovery.
 func textScalar(t reflect.Type) bool {

@@ -21,10 +21,10 @@
 // whose pointer implements [encoding.TextUnmarshaler]. Its JSON encoding
 // must match its text as a string for every value. The generator checks
 // this and the text round trip for the zero value.
-// Storage describes time.Time and
-// [jsontext.Value] without one. SDKs map any and [jsontext.Value], the same
-// type as encoding/json's RawMessage, to any JSON value: unknown in TypeScript, JsonElement
-// in Kotlin, and JSONValue in Swift; an entry for them replaces that mapping.
+// Storage describes time.Time and [jsontext.Value] automatically. SDKs map
+// any and [jsontext.Value] (also known as encoding/json.RawMessage) to
+// unknown in TypeScript, JsonElement in Kotlin and the generated JSON value
+// enum in Swift. Explicit declarations take precedence.
 // Without a custom codec, integers and floating-point values are JSON numbers.
 //
 // # Times and durations
@@ -84,8 +84,8 @@
 // is zero, and null only when a non-zero value encodes as null, such as a
 // pointer to a nil pointer. A [SpecialType] of a string, slice, map, pointer,
 // or interface kind may encode as an empty value, and one of an array kind may
-// only when its length is zero. One of another kind is assumed to do so only
-// when its mapped types admit any JSON value.
+// only when its length is zero. For another kind the generator assumes an empty
+// encoding is possible only for opaque values declared in [Config.JSONValues].
 //
 // TypeScript marks an optional field with ? and a nullable one with | null.
 // Kotlin and Swift declare either as a nullable property, and a field that is
@@ -163,7 +163,16 @@ type Config[C ~string] struct {
 	APIDocIntro     string
 	ErrorDoc        string
 	SectionComments map[string]string
-	SpecialTypes    []SpecialType
+	// StringTypes declares types encoded as one string, including text lists
+	// used as a single query parameter. JSONSchema optionally constrains the string.
+	StringTypes []TypeSchema
+	// JSONValues declares opaque values passed through without client validation.
+	JSONValues []JSONValue
+	// ClientSources supplies consumer-owned code for named SDK types.
+	ClientSources []ClientSource
+	// SpecialTypes is the legacy mapping mechanism. Migrate to StringTypes,
+	// JSONValues or ClientSources before the next breaking release.
+	SpecialTypes []SpecialType
 	// Discriminated names types whose kind field selects a payload field. The
 	// clients reject a value that lacks the payload of its kind and accept an
 	// unknown kind; the Kotlin constructor also rejects it.
@@ -215,6 +224,21 @@ func (c *Config[C]) Validate() error {
 			if dep == nil {
 				return fmt.Errorf("SpecialTypes[%d]: Dependencies[%d] must not be nil", i, j)
 			}
+		}
+	}
+	for i, m := range c.StringTypes {
+		if err := checkSchema(specialTypes, m.Type, m.JSONSchema); err != nil {
+			return fmt.Errorf("StringTypes[%d]: %w", i, err)
+		}
+	}
+	for i, m := range c.JSONValues {
+		if err := checkSchema(specialTypes, m.Type, m.JSONSchema); err != nil {
+			return fmt.Errorf("JSONValues[%d]: %w", i, err)
+		}
+	}
+	for i := range c.ClientSources {
+		if err := c.ClientSources[i].validate(specialTypes); err != nil {
+			return fmt.Errorf("ClientSources[%d]: %w", i, err)
 		}
 	}
 	names := map[string]struct{}{}
@@ -450,6 +474,55 @@ type SSEEvent struct {
 	Resp    reflect.Type
 }
 
+// TypeSchema describes a Go type using a JSON Schema 2020-12 object.
+type TypeSchema struct {
+	Type       reflect.Type
+	JSONSchema string
+}
+
+// JSONValue is opaque to clients (unknown, JsonElement and JSONValue).
+// DocType defaults to JSONValue. JSONSchema optionally describes the wire value.
+type JSONValue struct {
+	Type       reflect.Type
+	DocType    string
+	JSONSchema string
+}
+
+// ClientSource declares a named Go type and its codecs in each selected SDK.
+// Each source must declare the Go type's name. The consumer tests its codecs.
+type ClientSource struct {
+	Type                                reflect.Type
+	TSSource, KotlinSource, SwiftSource string
+	// Dependencies lists DTOs referenced by the source.
+	Dependencies []reflect.Type
+	// TSValidate formats the response check with %[1]s for the value
+	// and %[2]q for its path. TSValidator names its exported helper.
+	TSValidate, TSValidator string
+	// List additional top-level declarations for collision checks.
+	KotlinSymbols, SwiftSymbols []string
+}
+
+func (s *ClientSource) validate(seen map[reflect.Type]struct{}) error {
+	if err := checkSchema(seen, s.Type, ""); err != nil {
+		return err
+	}
+	if !isIdentifier(s.Type.Name()) || s.Type.PkgPath() == "" {
+		return errors.New("source requires a named Go type")
+	}
+	if s.TSSource == "" && s.KotlinSource == "" && s.SwiftSource == "" {
+		return errors.New("at least one source is required")
+	}
+	if s.TSValidator != "" && (s.TSSource == "" || !isIdentifier(s.TSValidator) || s.TSValidate == "") {
+		return errors.New("TSValidator requires TypeScript source, a valid name, and TSValidate")
+	}
+	for j, dep := range s.Dependencies {
+		if dep == nil {
+			return fmt.Errorf("source.Dependencies[%d] must not be nil", j)
+		}
+	}
+	return nil
+}
+
 // SpecialType defines custom mappings for Go types that need non-standard serialization.
 // For a named custom wire type, provide source for each selected language and
 // use the Go type's name in the corresponding type mapping. The consumer owns
@@ -525,8 +598,10 @@ const (
 // for a type with a text codec. Storage reads only the Type and JSONSchema of
 // each entry, so it can share entries with an SDK [Config].
 type Storage struct {
-	Format       Format
-	Types        []reflect.Type
+	Format Format
+	Types  []reflect.Type
+	// Schemas declares storage constraints independently of client codecs.
+	Schemas      []TypeSchema
 	SpecialTypes []SpecialType
 	// Cache marks data that readers discard when its version differs, so a
 	// new version may replace the released one instead of being its copy.
@@ -555,6 +630,14 @@ func (s *Storage) Validate() error {
 			return fmt.Errorf("SpecialTypes[%d]: JSONSchema of %s must be a JSON object", i, special.Type)
 		}
 	}
+	for i, m := range s.Schemas {
+		if err := checkSchema(specials, m.Type, m.JSONSchema); err != nil {
+			return fmt.Errorf("storage.Schemas[%d]: %w", i, err)
+		}
+		if m.JSONSchema == "" {
+			return fmt.Errorf("storage.Schemas[%d]: JSONSchema of %s must be a JSON object", i, m.Type)
+		}
+	}
 	if len(s.Types) == 0 {
 		return errors.New("at least one storage type is required")
 	}
@@ -565,6 +648,23 @@ func (s *Storage) Validate() error {
 		if slices.Contains(s.Types[:i], t) {
 			return fmt.Errorf("types[%d]: duplicate type %s", i, t)
 		}
+	}
+	return nil
+}
+
+func checkSchema(seen map[reflect.Type]struct{}, t reflect.Type, schema string) error {
+	if t == nil {
+		return errors.New("type must not be nil")
+	}
+	if err := checkTimeEntry(t); err != nil {
+		return err
+	}
+	if _, ok := seen[t]; ok {
+		return fmt.Errorf("duplicate type %s", t)
+	}
+	seen[t] = struct{}{}
+	if schema != "" && !isJSONObject(schema) {
+		return errors.New("JSONSchema must be a JSON object")
 	}
 	return nil
 }

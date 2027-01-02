@@ -950,7 +950,7 @@ func writeStorageSource(t *testing.T, path, source string) {
 }
 
 // generatePath generates the schema of spec at path.
-func generatePath(t *testing.T, path string, spec apispec.Storage) {
+func generatePath(t *testing.T, path string, spec apispec.Storage) { //nolint:gocritic // Keep the value API during the storage schema migration.
 	s := NewStorageSchema(path, spec)
 	if err := s.Generate(); err != nil {
 		t.Fatal(err)
@@ -959,7 +959,7 @@ func generatePath(t *testing.T, path string, spec apispec.Storage) {
 
 // generateStorage generates the schema of spec at path, compares it with the
 // test's golden, and returns it decoded.
-func generateStorage(t *testing.T, path string, spec apispec.Storage) any {
+func generateStorage(t *testing.T, path string, spec apispec.Storage) any { //nolint:gocritic // Keep the value API during the storage schema migration.
 	generatePath(t, path, spec)
 	data, err := os.ReadFile(path) //nolint:gosec // The path is in the test's temporary directory.
 	if err != nil {

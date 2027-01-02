@@ -1,5 +1,9 @@
 # Pending apisdkgen release notes
 
+- Migrate SDK string declarations to `Config.StringTypes`, opaque values to
+  `Config.JSONValues`, hand-written codecs to `Config.ClientSources` and
+  persisted schemas to `Storage.Schemas`. Remove the corresponding
+  `SpecialTypes` entries in the same change. Duplicate declarations fail validation.
 - Regenerate OpenAPI to get the fully qualified message name in
   `x-protobuf-message` on each `application/protobuf` success response.
   Compatibility checks require this name to resolve to a declared message.

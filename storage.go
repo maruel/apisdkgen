@@ -32,7 +32,7 @@ type StorageSchema struct {
 // that declares the types' documentation and string enum constants; a type
 // declared elsewhere is described without them. The caller must not mutate
 // spec after construction.
-func NewStorageSchema(path string, spec apispec.Storage) StorageSchema {
+func NewStorageSchema(path string, spec apispec.Storage) StorageSchema { //nolint:gocritic // Keep the value API during the storage schema migration.
 	return StorageSchema{path: filepath.Clean(path), spec: spec}
 }
 
@@ -287,7 +287,10 @@ var jsonBuiltins = []apispec.SpecialType{
 // struct need one.
 func (s *StorageSchema) walkTypes() ([]reflect.Type, []apispec.SpecialType, []timeUse, error) {
 	spec := &s.spec
-	specials := spec.SpecialTypes
+	specials := slices.Clone(spec.SpecialTypes)
+	for _, m := range spec.Schemas {
+		specials = append(specials, apispec.SpecialType{Type: m.Type, JSONSchema: m.JSONSchema})
+	}
 	if spec.Format == apispec.JSON {
 		specials = withDefaults(specials, jsonBuiltins)
 	}

@@ -56,6 +56,17 @@ func TestConfig(t *testing.T) {
 					c.Routes = []Route{{Name: "read", Method: "GET", Resp: reflect.TypeFor[testResponse](), ProtobufResponse: true}}
 				}, `routes[0] ("read"): protobuf response must be in ProtobufRoots`},
 				{"nil seed", func(c *Config[string]) { c.ExtraSeeds = []reflect.Type{nil} }, `ExtraSeeds[0]: type must not be nil`},
+				{"legacy and string", func(c *Config[string]) {
+					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testCustom]()}}
+					c.StringTypes = []TypeSchema{{Type: reflect.TypeFor[testCustom]()}}
+				}, "StringTypes[0]: duplicate type apispec.testCustom"},
+				{"string and opaque JSON", func(c *Config[string]) {
+					c.StringTypes = []TypeSchema{{Type: reflect.TypeFor[testCustom]()}}
+					c.JSONValues = []JSONValue{{Type: reflect.TypeFor[testCustom]()}}
+				}, "JSONValues[0]: duplicate type apispec.testCustom"},
+				{"missing source", func(c *Config[string]) {
+					c.ClientSources = []ClientSource{{Type: reflect.TypeFor[testCustom]()}}
+				}, "ClientSources[0]: at least one source is required"},
 				{"nil special type", func(c *Config[string]) { c.SpecialTypes = []SpecialType{{}} }, `SpecialTypes[0]: type must not be nil`},
 				{"duplicate special type", func(c *Config[string]) {
 					c.SpecialTypes = []SpecialType{{Type: reflect.TypeFor[testCustom]()}, {Type: reflect.TypeFor[testCustom]()}}
@@ -223,6 +234,7 @@ func TestStorage(t *testing.T) {
 				want   string
 			}{
 				{"unsupported format", func(s *Storage) { s.Format = "YAML" }, `unsupported format "YAML"; want JSON or TOML`},
+				{"duplicate storage schema", func(s *Storage) { s.Schemas = []TypeSchema{{Type: s.SpecialTypes[0].Type, JSONSchema: "{}"}} }, "storage.Schemas[0]: duplicate type apispec.testCustom"},
 				{"nil special type", func(s *Storage) { s.SpecialTypes = []SpecialType{{}} }, "SpecialTypes[0]: type must not be nil"},
 				{"duplicate special type", func(s *Storage) { s.SpecialTypes = append(s.SpecialTypes, s.SpecialTypes[0]) }, "SpecialTypes[1]: duplicate type apispec.testCustom"},
 				{"special type without schema", func(s *Storage) { s.SpecialTypes[0].JSONSchema = "" }, "SpecialTypes[0]: JSONSchema of apispec.testCustom must be a JSON object"},
